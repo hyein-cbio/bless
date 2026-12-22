@@ -1,0 +1,110 @@
+namespace bless
+
+fn hello_member() -> Vec<u8> {
+    [31, 139, 8, 4, 0, 0, 0, 0, 0, 255, 6, 0, 66, 67, 2, 0, 33, 0,
+     203, 72, 205, 201, 201, 231, 2, 0, 32, 48, 58, 54, 6, 0, 0, 0]
+}
+
+test "decode one standard BGZF member and reject a bad CRC" {
+    let block = hello_member()
+    assert member_size(block) == 34
+    let line = decode_member(block)?
+    assert line.to_str()? == "hello\n"
+    block[26] = 0
+    let rejected = try { let _ = decode_member(block)?; false } catch { std.os.Errno { .. } => true }
+    assert rejected
+}
+
+test "load_member and load_before reuse empty and nonempty members without validating ahead" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer {
+            try { std.r#test.TempDir.close(move dir)? } catch { std.sys.IoError { .. } => { assert false } }
+        }
+        let path = dir.join("blocks.bgz")?
+        let hello = hello_member()
+        let empty: Vec<u8> = [31, 139, 8, 4, 0, 0, 0, 0, 0, 255, 6, 0, 66, 67, 2, 0, 27, 0,
+                              3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let bad = hello_member()
+        bad[26] = 0
+        let input = std.bytes.Bytes.new()
+        input.push_bytes(hello)
+        let gap = input.len() * UNIT
+        input.push_bytes(empty)
+        let second = input.len() * UNIT
+        input.push_bytes(hello)
+        let corrupt = input.len() * UNIT
+        input.push_bytes(bad)
+        let last = input.len() * UNIT
+        input.push_bytes(hello)
+        let w = bgzf_window(input.len())?
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move input))?
+        let fd = std.os.open(path, std.os.O_RDONLY, 0)?
+        defer std.os.close_quiet(move fd)
+
+        load_member(mut w, fd, 0)?
+        assert w.cache.raw_end == hello.len()
+        assert skip_empty(mut w, fd, gap)? == second
+        assert w.cache.raw_end > corrupt / UNIT
+        load_before(mut w, fd, second)?
+        assert w.base == gap && w.count == 0
+        load_before(mut w, fd, gap)?
+        assert w.base == 0 && w.data.to_str()? == "hello\n"
+        assert w.cache.raw_start == hello.len()
+        assert w.cache.limit > MIN_RECENT
+        load_member(mut w, fd, second)?
+        assert w.next == corrupt && w.count == 6
+        let rejected = try { load_member(mut w, fd, corrupt)?; false } catch { std.os.Errno { .. } => true }
+        assert rejected && w.base == second
+        load_before(mut w, fd, w.size)?
+        assert w.base == last
+        let reverse_error = try { load_before(mut w, fd, last)?; false } catch { std.os.Errno { .. } => true }
+        assert reverse_error && w.base == last
+    }
+}
+
+test "BGZF reverse read ahead is reused and decoded retention shrinks on a scan" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer {
+            try { std.r#test.TempDir.close(move dir)? } catch { std.sys.IoError { .. } => { assert false } }
+        }
+        let path = dir.join("many.bgz")?
+        let hello = hello_member()
+        let input = std.bytes.Bytes.new()
+        while input.len() < 2 * UNIT { input.push_bytes(hello) }
+        let w = bgzf_window(input.len())?
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move input))?
+        let fd = std.os.open(path, std.os.O_RDONLY, 0)?
+        defer std.os.close_quiet(move fd)
+
+        load_before(mut w, fd, w.size)?
+        assert w.cache.raw_end - w.cache.raw_start == UNIT
+        load_before(mut w, fd, w.base)?
+        let start = w.cache.raw_start
+        assert w.cache.raw_end - start > UNIT
+        load_before(mut w, fd, w.base)?
+        assert w.cache.raw_start == start && w.raw.len() <= 2 * UNIT
+        load_before(mut w, fd, w.size)?
+        assert w.cache.limit > MIN_RECENT
+        let pos: u64 = 0
+        while pos / UNIT < MAX_RECENT * hello.len() {
+            load_member(mut w, fd, pos)?
+            pos = w.next
+            if w.cache.recent.len() == w.cache.limit {
+                let oldest = w.cache.recent[0].base
+                load_member(mut w, fd, oldest)?
+            }
+        }
+        assert w.cache.limit == MAX_RECENT && w.cache.recent.len() == MAX_RECENT
+        // Continue through multiple raw refills, including a split header.
+        while pos / UNIT < 256 * hello.len() {
+            load_member(mut w, fd, pos)?
+            assert w.base == pos && w.data.to_str()? == "hello\n"
+            assert w.cache.recent.len() <= MAX_RECENT
+            pos = w.next
+        }
+        assert w.cache.limit == MIN_RECENT && w.cache.recent.len() == MIN_RECENT
+        assert w.cache.recent[0].base / UNIT + MIN_RECENT * hello.len() == w.base / UNIT
+    }
+}

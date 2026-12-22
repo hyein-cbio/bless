@@ -1,0 +1,133 @@
+"""Exercise interactive tables, history, and two indexed files in a real PTY."""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import pty
+import select
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+from contextlib import contextmanager
+
+BLESS = Path(__file__).resolve().parents[2] / 'bless'
+
+
+@contextmanager
+def viewer(*files):
+    pid, fd = pty.fork()
+    if pid == 0:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 8, 120, 0, 0))
+        os.execl(BLESS, BLESS, *files)
+
+    def send(keys, *markers, absent=()):
+        if keys:
+            os.write(fd, keys)
+        data = bytearray()
+        deadline = time.monotonic() + 4
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                raise AssertionError((keys, markers, data[-1200:]))
+            chunk = os.read(fd, 65536)
+            assert chunk, (keys, data[-1200:])
+            data.extend(chunk)
+            frame = data.split(b'\x1b[2J')[-1]
+            if frame.endswith(b'\x1b[0m') and b'\x1b[7m' in frame and all(m in frame for m in markers):
+                assert all(m not in frame for m in absent), (keys, absent, frame)
+                return frame
+
+    def resize(rows, columns):
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
+
+    send.resize = resize
+    try:
+        yield send
+        os.write(fd, b'q')
+        for _ in range(200):
+            child, status = os.waitpid(pid, os.WNOHANG)
+            if child:
+                pid = None
+                assert status == 0
+                break
+            time.sleep(.005)
+        else:
+            raise TimeoutError('pager did not quit')
+    finally:
+        if pid is not None:
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+        os.close(fd)
+
+
+def tables(root):
+    path = root / 'matrix.tsv'
+    header = 'ID\tname\tA\tB\tC\tD\tE\tF\tlast'
+    records = [f'id{i:02}\t한글\ta{i}\tb{i}\tc{i}\td{i}\te{i}\tf{i}\tend{i}' for i in range(20)]
+    path.write_text('\n'.join([header, *records]))
+    with viewer(path) as send:
+        send(b'', b'ID', b'id00', '한글'.encode())
+        send(b'\x1b[B', b'ID', b'id01', absent=[b'id00'])
+        send(b':freeze 2\r', b'frozen 2')
+        send.resize(6, 40)
+        send(b'', b'frozen 1', b'id01')
+        send.resize(8, 120)
+        send(b'', b'frozen 2', b'id01')
+        send(b':col last\r', b'ID', b'name', b'end1', absent=[b'a1'])
+        send(b'\x1b[D', b'ID', b'f1', b'end1')
+        send(b'i', b'ID: id01', b'Record')
+        send(b'G', b'last: end1')
+        send(b'\x1b', b'frozen 2')
+        send(b'G', b'id19', b'ID')
+        send(b'\x0f', b'id01', absent=[b'id19'])
+        send(b'\x09', b'id19')
+        send(b'H', b'id19', absent=[b'ID'])
+        send(b':freeze 999\r', b'Leave room')
+        send(b':freeze 0\r', b'frozen 0')
+    with viewer(path, path) as send:
+        send(b'', b'>sync')
+        send(b's', b'>solo')
+        send(b'w', b'>solo')
+        both = send(b'j', b'id00', b'id01')
+        assert both.count(b'id00') == 1
+    print('table, inspector, split navigation and history passed')
+
+
+def indexed(root):
+    files = []
+    for label, delta, flags in [('left', 1, []), ('right', 9, ['-C'])]:
+        path = root / f'{label}.vcf.gz'
+        header = '##fileformat=VCFv4.3\n##source=fixture\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
+        data = ''.join(f'chr10\t{i * 1000 + delta}\t{label}{i}\tA\tC\t.\tPASS\t.\n' for i in range(5000))
+        path.write_bytes(subprocess.check_output(['bgzip', '-c'], input=(header + data).encode()))
+        subprocess.run(['tabix', *flags, '-p', 'vcf', path], check=True)
+        files.append(path)
+    with viewer(*files) as send:
+        send(b'', b'#CHROM', b'left0', b'right0', absent=[b'##fileformat'])
+        send(b'M', b'##fileformat', b'##source', b'Metadata')
+        send(b'M', b'left0')
+        send(b':chr1\t', b':chr10:')
+        send(b'3M\r', b'3000001', b'3000009')
+        send(b'j', b'3001001', b'3001009', absent=[b'3000001'])
+        send(b'\x0f', b'left0', b'right0')
+        send(b'\x09', b'3001001', b'3001009')
+        send(b':chr10:2,000,000\r', b'2000001', b'2000009')
+        send(b':chr99:1\r', b'2000001', b'2000009', b'No matching')
+        send(b'w', b'>sync right')
+        send(b':chr10:4999002\r', b'2000001', b'2000009', b'neither pane moved')
+        send(b'w', b'>sync left')
+        send(b's', b'>solo')
+        send(b':chr10:1000\r', b'left1 ', b'2000009')
+    print('indexed TBI/CSI jumps and metadata passed')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--indexed', action='store_true', help='also use bgzip and tabix fixtures')
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as d:
+        tables(Path(d))
+        if args.indexed:
+            indexed(Path(d))

@@ -1,0 +1,95 @@
+namespace bless
+
+// Each row lays itself out independently, including the header.
+const COLUMN_CELLS: u64 = 16
+
+fn max_frozen(width: u64) -> u64 {
+    // Leave room for a scrolling column; the last column needs no separator.
+    if width < COLUMN_CELLS { return 0 }
+    (width - (COLUMN_CELLS - 1)) / COLUMN_CELLS
+}
+
+fn field_count(data: [u8]) -> u64 {
+    data.count_byte(9) + 1
+}
+
+fn column_index(header: [u8], name: str) -> Option<u64> {
+    let len = header.len()
+    if len > 0 && header[len - 1] == 13 { len -= 1 }
+    let start: u64 = 0
+    let index: u64 = 0
+    while start <= len {
+        let end = header.find_byte(start, len, 9)
+        let label = header[start..end]
+        if std.bytes.cmp(label, name) is .Equal { return .Some(index) }
+        if index == 0 && name == "CHROM" && std.bytes.cmp(label, "#CHROM") is .Equal { return .Some(0) }
+        start = end + 1
+        index += 1
+    }
+    .None
+}
+
+fn field_start(data: [u8], from: u64, skip: u64) -> Option<u64> {
+    let start = from
+    for _ in 0u64..skip {
+        let end = data.find_byte(start, data.len(), 9)
+        if end == data.len() { return .None }
+        start = end + 1
+    }
+    .Some(start)
+}
+
+// Bound decoding like the plain preview. Only seek past this prefix if another
+// column will be visible, even for a very long final field.
+fn field_preview_end(data: [u8], start: u64, width: u64) -> u64 {
+    let limit = width.saturating_mul(8).saturating_add(32)
+    data.find_byte(start, start + std.num.min(limit, data.len() - start), 9)
+}
+
+fn display_field(data: [u8], width: u64) -> str {
+    display(data[..data.find_byte(0, data.len(), 10)], width)
+}
+
+fn table_row(data: [u8], width: u64, frozen: u64, scroll: u64) -> str {
+    let pinned = std.num.min(frozen, max_frozen(width))
+    let row = ""
+    let start: u64 = 0
+    let left = width
+    let column: u64 = 0
+    let padding: u64 = 0
+    while left > 0 {
+        if column == pinned {
+            let .Some(next) = field_start(data, start, scroll) else { break }
+            start = next
+        }
+        let cells = std.num.min(left, COLUMN_CELLS - 1)
+        let end = field_preview_end(data, start, cells)
+        let text = display_field(data[start..end], cells)
+        row.push(" ".repeat(padding))
+        row.push(text)
+        if left <= COLUMN_CELLS { break }
+        let .Some(next) = field_start(data, end, 1) else { break }
+        start = next
+        padding = COLUMN_CELLS - ui.tokens.str_width_with(text, .Unicode)
+        left -= COLUMN_CELLS
+        column += 1
+    }
+    row
+}
+
+fn inspect_row(header: [u8], data: [u8], field: u64, width: u64) -> str {
+    if width == 0 { return "" }
+    let .Some(start) = field_start(data, 0, field) else { return "" }
+    let prefix = ""
+    if width >= 4 {
+        let cap = std.num.min(24u64, width / 3)
+        if field_start(header, 0, field) is .Some(at) {
+            prefix = display_field(header[at..field_preview_end(header, at, cap)], cap)
+        }
+        if prefix.is_empty() { prefix = ui.tokens.fit("#${field + 1}", cap, .Right) }
+        prefix.push(": ")
+    }
+    let left = width - ui.tokens.str_width_with(prefix, .Unicode)
+    prefix.push(display_field(data[start..field_preview_end(data, start, left)], left))
+    prefix
+}

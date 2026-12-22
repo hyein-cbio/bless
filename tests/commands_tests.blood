@@ -1,0 +1,57 @@
+namespace bless
+
+fn example_pane() -> Pane {
+    Pane { path: "test.tsv", width: 96, columns: 8, body: 10,
+        w: Window { size: 100, data: std.bytes.Bytes.new() } }
+}
+
+test "history restores both panes including freeze, header and focus" {
+    let a = example_pane()
+    let b = example_pane()
+    let s = Session { split: true }
+    toggle_header(mut a)
+    assert a.place.top == 10 && a.place.sticky
+    assert set_freeze(mut a, 2).is_empty()
+    assert set_column(mut a, "7").is_empty()
+    assert a.place.scroll == 4
+    a.place.top = 25
+    b.place.top = 36
+    remember(mut s.back, snapshot(s, a, b))
+    s.active_right = true
+    a.place = Place { top: 72 }
+    b.place.top = 81
+    history(mut s, mut a, mut b, true)
+    assert a.place.top == 25 && b.place.top == 36 && !s.active_right
+    assert a.place.frozen == 2 && a.place.scroll == 4 && a.place.sticky
+    history(mut s, mut a, mut b, false)
+    assert a.place.top == 72 && b.place.top == 81 && s.active_right
+    assert !a.place.sticky && a.place.frozen == 0
+}
+
+test "history is bounded and invalid columns leave the viewport alone" {
+    let a = example_pane()
+    let b = example_pane()
+    let s = Session { split: false }
+    for n in 0u64..140 {
+        a.place.top = n
+        remember(mut s.back, snapshot(s, a, b))
+    }
+    assert s.back.len() == 128 && s.back[0].left.top == 12
+    assert !set_freeze(mut a, 8).is_empty()
+    assert !set_column(mut a, "0").is_empty()
+    assert !set_column(mut a, "9").is_empty()
+    assert !a.place.table && a.place.scroll == 0
+}
+
+test "key decoder recognizes split arrows and bracketed paste boundaries" {
+    let input = Input {}
+    assert key_byte(mut input, 27) == 0
+    assert key_byte(mut input, '[') == 0
+    assert key_byte(mut input, 'C') == 'l'
+    let start: [u8] = "\x1b[200~"
+    for c in start { assert key_byte(mut input, c) == 0 }
+    assert input.paste
+    let finish: [u8] = "\x1b[201~"
+    for c in finish { assert key_byte(mut input, c) == 0 }
+    assert !input.paste
+}

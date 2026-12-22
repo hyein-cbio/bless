@@ -1,0 +1,36 @@
+namespace bless
+
+test "sanitize terminal controls and fit wide text" {
+    assert display("a\x1b[31mb\x1b[0m\r", 10) == "ab"
+    assert display("한글", 4) == "한글"
+    assert display("한글", 3).str_width() <= 3
+}
+
+test "scan across block boundaries and preserve blank and unterminated lines" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer {
+            try { std.r#test.TempDir.close(move dir)? } catch { std.sys.IoError { .. } => { assert false } }
+        }
+        let path = dir.join("lines")?
+        let input = std.bytes.Bytes.new()
+        input.resize(BLOCK, 'x')
+        input.push_str("\n\nlast")
+        let size = input.len()
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move input))?
+        let fd = std.os.open(path, std.os.O_RDONLY, 0)?
+        defer std.os.close_quiet(move fd)
+        let w = Window { data: std.bytes.Bytes.zeroed(BLOCK), size }
+        let line = std.bytes.Bytes.new()
+        assert forward(mut w, fd, 0, mut line, 4)? == BLOCK + 1
+        assert line.to_str()? == "xxxx"
+        assert forward(mut w, fd, BLOCK + 1, mut line, 4)? == BLOCK + 2
+        assert line.is_empty()
+        assert forward(mut w, fd, BLOCK + 2, mut line, 4)? == size
+        assert line.to_str()? == "last"
+        assert previous(mut w, fd, size)? == BLOCK + 2
+        assert previous(mut w, fd, BLOCK + 2)? == BLOCK + 1
+        assert previous(mut w, fd, BLOCK + 1)? == 0
+        assert previous(mut w, fd, 0)? == 0
+    }
+}

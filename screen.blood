@@ -1,0 +1,130 @@
+namespace bless
+
+priv fn pane_label(p: Pane, active: bool, sync: bool, width: u64) -> str {
+    let link = if sync { "sync" } else { "solo" }
+    let marker = if active { ">" } else { " " }
+    let parts = p.path.split("/")
+    let name = parts[parts.len() - 1].replace("\n", " ")
+    display("$marker$link $name", width)
+}
+
+fn draw(mut frame: std.bytes.Bytes, s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: std.os.Fd, width: u64, height: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    frame.clear()
+    frame.push_str("\x1b[H\x1b[2J")
+    if s.split {
+        if width < 15 || height < 3 {
+            frame.push_str(display("Resize to compare", width))
+            return
+        }
+        let mid = width / 2
+        let right = width - mid - 1
+        paint(mut a, fd, mut frame, 0, mid, height - 2)?
+        paint(mut b, other, mut frame, mid + 1, right, height - 2)?
+        let row: u64 = 0
+        while row < height - 1 {
+            cell(mut frame, mid, row, "│")
+            row += 1
+        }
+        cell(mut frame, 0, height - 2, pane_label(a, !s.active_right, s.sync, mid))
+        cell(mut frame, mid + 1, height - 2, pane_label(b, s.active_right, s.sync, right))
+    } else {
+        paint(mut a, fd, mut frame, 0, width, height - 1)?
+    }
+    let status = if s.prompt {
+        let command = display(s.input, 2048)
+        ui.tokens.fit(":$command▏", width, .Left)
+    } else if !s.message.is_empty() { display(s.message, width) }
+    else {
+        let info = if s.active_right { pane_status(b) } else { pane_status(a) }
+        ui.tokens.fit(" bless  $info ", width, .Right)
+    }
+    frame.push_str("\x1b[$height;1H\x1b[7m")
+    frame.push_str(status)
+    frame.push_str("\x1b[0m")
+}
+
+// Keep split escape sequences out of the command prompt. A lone Esc is
+// delivered after a short timeout; bracketed paste never runs pager commands.
+struct Input {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.zeroed(512),
+    at: u64 = 0,
+    count: u64 = 0,
+    escape: u8 = 0,
+    number: u64 = 0,
+    paste: bool = false,
+}
+
+fn key_byte(mut input: Input, c: u8) -> u8 {
+    if c == 27 { input.escape = 1; input.number = 0; return 0 }
+    if input.escape == 1 {
+        if c == '[' || c == 'O' { input.escape = 2 } else { input.escape = 0 }
+        return 0
+    }
+    if input.escape == 2 {
+        if c >= '0' && c <= '9' {
+            input.number = std.num.min(1000u64, input.number * 10 + (c - '0').to_u64())
+            return 0
+        }
+        if c < 64 { return 0 }
+        input.escape = 0
+        if c == '~' && input.number == 200 { input.paste = true; return 0 }
+        if c == '~' && input.number == 201 { input.paste = false; return 0 }
+        if input.paste { return 0 }
+        if c == 'A' { return 'k' }
+        if c == 'B' { return 'j' }
+        if c == 'C' { return 'l' }
+        if c == 'D' { return 'h' }
+        if c == 'H' { return 'g' }
+        if c == 'F' { return 'G' }
+        if c == '~' && input.number == 5 { return 'b' }
+        if c == '~' && input.number == 6 { return ' ' }
+        return 0
+    }
+    c
+}
+
+fn browse(mut h: terminal.Host, fd: std.os.Fd, other: std.os.Fd, move a: Pane, move b: Pane) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.os.Errno } {
+    let s = Session { split: !b.path.is_empty() }
+    let frame = std.bytes.Bytes.new()
+    let input = Input {}
+    let dirty = true
+    let too_small = false
+    while true {
+        if dirty {
+            let dims = h.size()
+            let width = std.num.max(1u64, dims.ws_col.to_u64())
+            let height = std.num.max(2u64, dims.ws_row.to_u64())
+            too_small = s.split && (width < 15 || height < 3)
+            draw(mut frame, s, mut a, fd, mut b, other, width, height)?
+            if !h.write(frame) { fail std.os.Errno { code: std.os.EIO } }
+            dirty = false
+        }
+        if input.at == input.count {
+            let deadline = if input.escape == 0 { 0u64 } else { h.now() + 40000000 }
+            let n = h.read(deadline, mut input.bytes.slice_mut(0, 512))
+            if n < 0 { return }
+            if h.last_read_was_report() { dirty = true; continue }
+            if n == 0 {
+                if input.escape == 1 && !input.paste {
+                    if !dispatch(mut s, mut a, fd, mut b, other, 27)? { return }
+                    dirty = true
+                }
+                input.escape = 0
+                continue
+            }
+            input.at = 0
+            input.count = n.to_u64()
+        }
+        let c = input.bytes.view_of()[input.at]
+        input.at += 1
+        let escaped = input.escape != 0
+        let k = key_byte(mut input, c)
+        if k == 0 || (input.paste && (!s.prompt || k < 32 || k == 127)) || (escaped && s.prompt) { continue }
+        if too_small {
+            if k == 'q' || k == 3 { return }
+            continue
+        }
+        if !dispatch(mut s, mut a, fd, mut b, other, k)? { return }
+        dirty = !s.prompt || input.at == input.count || input.bytes.view_of()[input.at] == 27
+    }
+}

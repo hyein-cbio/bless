@@ -1,0 +1,190 @@
+namespace bless
+
+// Bound the preview even if a single record spans thousands of BGZF members.
+const RECORD_LIMIT: u64 = 1048576
+
+@derive(Copy)
+struct Place {
+    top: u64 = 0,
+    scroll: u64 = 0,
+    frozen: u64 = 0,
+    sticky: bool = false,
+    table: bool = false,
+}
+
+struct Pane {
+    path: str,
+    w: Window,
+    home: u64 = 0,
+    header_at: u64 = 0,
+    body: u64 = 0,
+    header: std.bytes.Bytes = std.bytes.Bytes.new(),
+    line: std.bytes.Bytes = std.bytes.Bytes.new(),
+    place: Place = Place {},
+    metadata: bool = false,
+    inspect: bool = false,
+    detail: u64 = 0,
+    // Populated by paint for page navigation and column commands.
+    next: u64 = 0,
+    after: u64 = 0,
+    rows: u64 = 0,
+    columns: u64 = 1,
+    width: u64 = 0,
+    clipped: bool = false,
+}
+
+fn starts(data: [u8], prefix: [u8]) -> bool {
+    data.len() >= prefix.len() && std.bytes.common_prefix_len(data, prefix) == prefix.len()
+}
+
+fn open_pane(fd: std.os.Fd, path: str, move w: Window) -> Pane needs { std.os.Libc } fails { std.os.Errno } {
+    let p = Pane { path: path.clone(), w: move w }
+    if p.w.compressed { p.home = skip_empty(mut p.w, fd, 0)? }
+    let at = p.home
+    let scanned: u64 = 0
+    // Don't mistake Markdown headings or shell comments for metadata.
+    let structured = path.ends_with(".vcf") || path.ends_with(".vcf.gz") || path.ends_with(".vcf.bgz")
+    // Stop looking for a header after a bounded run of leading metadata.
+    while at < p.w.size {
+        let end = forward(mut p.w, fd, at, mut p.header, RECORD_LIMIT + 1)?
+        if at == p.home && (starts(p.header, "##fileformat=") || starts(p.header, "##gff-version")) { structured = true }
+        if !structured || !starts(p.header, "##") || scanned >= 8388608 {
+            p.body = end
+            break
+        }
+        scanned += p.header.len() + 1
+        at = end
+    }
+    if at == p.w.size {
+        // A file consisting entirely of comments is still readable.
+        at = p.home
+        p.body = forward(mut p.w, fd, at, mut p.header, RECORD_LIMIT + 1)?
+    }
+    p.header_at = at
+    p.place.top = at
+    p.columns = field_count(p.header)
+    p.place.table = p.columns > 1
+    let named = starts(p.header, "#CHROM\t") || path.ends_with(".tsv") || path.ends_with(".tsv.gz") || path.ends_with(".tsv.bgz")
+    if p.place.table && named && p.body < p.w.size {
+        p.place.sticky = true
+        p.place.top = p.body
+    }
+    p
+}
+
+fn pane_home(p: Pane) -> u64 {
+    if p.place.sticky { p.body } else { p.header_at }
+}
+
+fn toggle_header(mut p: Pane) {
+    if p.body >= p.w.size { return }
+    if p.place.sticky {
+        p.place.sticky = false
+        if p.place.top == p.body { p.place.top = p.header_at }
+    } else {
+        p.place.sticky = true
+        if p.place.top == p.header_at { p.place.top = p.body }
+    }
+}
+
+fn cell(mut frame: std.bytes.Bytes, x: u64, row: u64, text: str) {
+    if x != 0 || row != 0 { frame.push_str("\x1b[${row + 1};${x + 1}H") }
+    frame.push_str(text)
+}
+
+fn formatted(p: Pane, data: [u8]) -> str {
+    if !p.place.table { return display(data, p.width) }
+    table_row(data, p.width, p.place.frozen, p.place.scroll)
+}
+
+fn paint(mut p: Pane, fd: std.os.Fd, mut frame: std.bytes.Bytes, x: u64, width: u64, height: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    p.width = width
+    p.clipped = false
+    if p.inspect {
+        // The record does not change while the inspector is open.
+        let fields = field_count(p.line)
+        p.rows = height
+        let row: u64 = 0
+        while row < height && p.detail + row < fields {
+            let labels = if p.place.sticky { p.header.view_of() } else { p.header.view_range(0, 0) }
+            cell(mut frame, x, row, inspect_row(labels, p.line, p.detail + row, width))
+            row += 1
+        }
+        p.columns = fields
+        p.clipped = p.line.len() > RECORD_LIMIT
+        return
+    }
+    let row: u64 = 0
+    if !p.metadata && p.place.sticky && height > 1 {
+        cell(mut frame, x, row, "\x1b[1;4m")
+        frame.push_str(formatted(p, p.header))
+        frame.push_str("\x1b[0m")
+        row += 1
+    }
+    p.rows = height - row
+    p.after = if p.metadata { p.detail } else { p.place.top }
+    p.next = p.after
+    let end = if p.metadata { pane_home(p) } else { p.w.size }
+    let limit = if p.place.table && !p.metadata { RECORD_LIMIT + 1 } else { width * 8 + 32 }
+    let first = true
+    while row < height && p.after < end {
+        p.after = forward(mut p.w, fd, p.after, mut p.line, limit)?
+        if first {
+            p.next = p.after
+            if !p.metadata && p.place.table {
+                p.columns = std.num.max(field_count(p.header), field_count(p.line))
+            }
+            first = false
+        }
+        if p.line.len() > RECORD_LIMIT { p.clipped = true }
+        let text = if p.metadata { display(p.line, width) } else { formatted(p, p.line) }
+        cell(mut frame, x, row, text)
+        row += 1
+    }
+    // The final cell in each fixed-width slot is a separator, never content.
+    let pinned = std.num.min(p.place.frozen, max_frozen(width))
+    if !p.metadata && p.place.table && pinned > 0 {
+        for i in 0u64..row { cell(mut frame, x + pinned * COLUMN_CELLS - 1, i, "│") }
+    }
+}
+
+fn pane_status(p: Pane) -> str {
+    if p.metadata { return "Metadata  M/Esc return" }
+    let clipped = if p.clipped { " [truncated]" } else { "" }
+    if p.inspect { return "Record  ${p.detail + 1}/${p.columns}$clipped  i/Esc return" }
+    let top = p.place.top
+    let location = if p.w.compressed { "BGZF ${top / UNIT}:${top % UNIT}" } else { "$top/${p.w.size} B" }
+    let status = if p.after == p.w.size { "(END)" } else { "space/b page" }
+    if !p.place.table { return "$location  $status  q quit" }
+    let frozen = std.num.min(p.place.frozen, max_frozen(p.width))
+    "$location$clipped  col ${frozen + p.place.scroll + 1}/${p.columns}  frozen $frozen  i record  q quit"
+}
+
+fn navigate(mut p: Pane, fd: std.os.Fd, key: u8) needs { std.os.Libc } fails { std.os.Errno } {
+    let page = key == 'b' || key == ' ' || key == 'f' || key == 'G'
+    let amount = if page { p.rows } else { 1u64 }
+    if p.inspect {
+        if key == 'g' { p.detail = 0 }
+        if key == 'G' { p.detail = p.columns - std.num.min(p.columns, p.rows) }
+        if key == 'k' || key == 'b' { p.detail -= std.num.min(p.detail, amount) }
+        if key == 'j' || key == 13 || key == ' ' || key == 'f' {
+            if p.detail + amount < p.columns { p.detail += amount }
+        }
+        return
+    }
+    let top = if p.metadata { p.detail } else { p.place.top }
+    let home = if p.metadata { p.home } else { pane_home(p) }
+    let end = if p.metadata { pane_home(p) } else { p.w.size }
+    if key == 'g' { top = home }
+    if (key == 'j' || key == 13) && p.next < end { top = p.next }
+    if (key == ' ' || key == 'f') && p.after < end { top = p.after }
+    if key == 'k' || key == 'b' || key == 'G' {
+        if key == 'G' { top = end }
+        let back = amount
+        while back > 0 && top > home {
+            top = previous(mut p.w, fd, top)?
+            back -= 1
+        }
+    }
+    if p.metadata { p.detail = top } else { p.place.top = top }
+}

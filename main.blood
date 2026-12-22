@@ -6,9 +6,13 @@ extern service Tty {
 
 const BLOCK: u64 = 32768
 
-// Positions are file byte offsets. Only the current block is cached.
+// Plain positions are byte offsets; BGZF positions are packed virtual offsets.
 struct Window {
     data: std.bytes.Bytes,
+    compressed: bool = false,
+    cache: BlockCache = BlockCache {},
+    raw: std.bytes.Bytes = std.bytes.Bytes.new(),
+    next: u64 = 0,
     base: u64 = 0,
     count: u64 = 0,
     size: u64,
@@ -16,14 +20,17 @@ struct Window {
 
 fn load(mut w: Window, fd: std.os.Fd, pos: u64) needs { std.os.Libc } fails { std.os.Errno } {
     if pos >= w.base && pos < w.base + w.count { return }
+    if w.compressed {
+        load_member(mut w, fd, pos - pos % UNIT)?
+        if pos - w.base >= w.count { fail invalid_block() }
+        return
+    }
     w.base = pos - pos % BLOCK
     w.count = 0
     let len = std.num.min(BLOCK, w.size - w.base)
-    while w.count < len {
-        let n = fd.pread(mut w.data.slice_mut(w.count, len), w.base + w.count)?
-        if n == 0 { fail std.os.Errno { code: std.os.EIO } }
-        w.count += n
-    }
+    read_exact(fd, w.base, mut w.data.slice_mut(0, len))?
+    w.count = len
+    w.next = w.base + len
 }
 
 // Scan to LF even when only the visible prefix fits in the preview.
@@ -37,8 +44,11 @@ fn forward(mut w: Window, fd: std.os.Fd, start: u64, mut line: std.bytes.Bytes, 
         let end = data.find_byte(from, w.count, 10)
         let take = std.num.min(end - from, limit - line.len())
         line.push_bytes(data[from..from + take])
-        if end < w.count { return w.base + end + 1 }
-        pos = w.base + w.count
+        let found = end < w.count
+        if found && end + 1 < w.count { return w.base + end + 1 }
+        pos = w.next
+        if w.compressed { pos = skip_empty(mut w, fd, pos)? }
+        if found { return pos }
     }
     pos
 }
@@ -46,15 +56,25 @@ fn forward(mut w: Window, fd: std.os.Fd, start: u64, mut line: std.bytes.Bytes, 
 // Skip a delimiter immediately before the cursor, including a final LF at EOF.
 fn previous(mut w: Window, fd: std.os.Fd, start: u64) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
     let pos = start
+    let first = true
+    let successor = start
     while pos > 0 {
-        load(mut w, fd, pos - 1)?
+        if w.compressed && pos % UNIT == 0 {
+            load_before(mut w, fd, pos)?
+            pos = w.base + w.count
+        } else {
+            load(mut w, fd, pos - 1)?
+        }
         let data = w.data.view_of()
         while pos > w.base {
             pos -= 1
-            if data[pos - w.base] == 10 && pos + 1 != start { return pos + 1 }
+            if !first && data[pos - w.base] == 10 { return successor }
+            first = false
+            successor = pos
         }
     }
-    0
+    // The first data byte may follow one or more empty BGZF members.
+    successor
 }
 
 fn display(data: [u8], width: u64) -> str {
@@ -63,66 +83,65 @@ fn display(data: [u8], width: u64) -> str {
     ui.tokens.fit(s, width, .Right)
 }
 
-fn browse(mut h: terminal.Host, fd: std.os.Fd, size: u64) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.os.Errno } {
-    let w = Window { data: std.bytes.Bytes.zeroed(BLOCK), size }
-    let frame = std.bytes.Bytes.new()
-    let line = std.bytes.Bytes.new()
-    let keys = std.bytes.Bytes.zeroed(256)
-    let cursor: u64 = 0
-    let pending: u64 = 0
-    let top: u64 = 0
-    while true {
-        let dims = h.size()
-        let width = std.num.max(1u64, dims.ws_col.to_u64())
-        let rows = std.num.max(2u64, dims.ws_row.to_u64()) - 1
-        frame.clear()
-        frame.push_str("\x1b[H\x1b[2J")
-        let next = top
-        let after = top
-        let row: u64 = 0
-        while row < rows && after < size {
-            after = forward(mut w, fd, after, mut line, width * 8 + 32)?
-            if row == 0 { next = after }
-            frame.push_str(display(line, width))
-            frame.push_str("\r\n")
-            row += 1
+fn open_window(fd: std.os.Fd, size: u64) -> Window needs { std.os.Libc } fails { std.os.Errno } {
+    let prefix = std.bytes.Bytes.zeroed(std.num.min(size, 18u64))
+    read_exact(fd, 0, mut prefix.slice_mut(0, prefix.len()))?
+    if prefix.len() >= 2 && prefix.view_of().load_u16_le(0) == 0x8b1f {
+        if member_size(prefix) == 0 {
+            std.os.write_stderr("bless: expected BGZF, not ordinary gzip or a damaged header\n")
+            fail invalid_block()
         }
-        let status = if after == size { "(END)" } else { "space/b page" }
-        frame.push_str("\x1b[${rows + 1};1H\x1b[7m")
-        frame.push_str(ui.tokens.fit(" bless  $top/$size B  $status  q quit ", width, .Right))
-        frame.push_str("\x1b[0m")
-        if !h.write(frame) { fail std.os.Errno { code: std.os.EIO } }
-        if cursor == pending {
-            let n = h.read(0, mut keys.slice_mut(0, 256))
-            if n < 0 { return }
-            if n == 0 || h.last_read_was_report() { continue }
-            cursor = 0
-            pending = n.to_u64()
-        }
-        let k = keys.view_of()[cursor]
-        cursor += 1
-        if k == 'q' || k == 3 { return }
-        if k == 'g' { top = 0 }
-        if (k == 'j' || k == 13) && next < size { top = next }
-        if (k == ' ' || k == 'f') && after < size { top = after }
-        if k == 'k' || k == 'b' || k == 'G' {
-            if k == 'G' { top = size }
-            let back = if k == 'k' { 1u64 } else { rows }
-            while back > 0 && top > 0 {
-                top = previous(mut w, fd, top)?
-                back -= 1
-            }
-        }
-    }
+        bgzf_window(size)?
+    } else { Window { data: std.bytes.Bytes.zeroed(BLOCK), size } }
 }
 
-fn run(path: str) -> u8 needs { Tty, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.os.Errno } {
+fn interactive(fd: std.os.Fd, path: str, size: u64, other: std.os.Fd, second: str) -> u8 needs { std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.os.Errno } {
+    let left = open_pane(fd, path, open_window(fd, size)?)?
+    let right = if second.is_empty() {
+        Pane { path: "", w: Window { data: std.bytes.Bytes.new(), size: 0 } }
+    } else {
+        let st = other.fstat()?
+        if (std.sys.stat_mode(st) & 0xf000) != 0x8000 {
+            std.os.write_stderr("bless: expected a regular file for the second pane\n")
+            return 1
+        }
+        open_pane(other, second, open_window(other, std.sys.stat_size(st).to_u64())?)?
+    }
+    let host = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: false })
+    defer { let _ = terminal.Host.close(move host) }
+    if !host.is_tty() {
+        std.os.write_stderr("bless: interactive input requires a terminal\n")
+        return 1
+    }
+    browse(mut host, fd, other, move left, move right)?
+    0
+}
+
+fn run(path: str, second: str, decode: bool, offset: u64, limit: u64) -> u8 needs { Tty, std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.os.Errno } {
     let fd = std.os.open(path, std.os.O_RDONLY | std.os.O_NONBLOCK, 0)?
     defer std.os.close_quiet(move fd)
     let st = fd.fstat()?
     if (std.sys.stat_mode(st) & 0xf000) != 0x8000 {
         std.os.write_stderr("bless: expected a regular file\n")
         return 1
+    }
+    let size = std.sys.stat_size(st).to_u64()
+    if decode {
+        if Tty.is_tty(1) != 0 {
+            std.os.write_stderr("bless: redirect raw --bgzf output or omit --bgzf for interactive viewing\n")
+            return 2
+        }
+        extract(fd, size, offset, limit)?
+        return 0
+    }
+    if !second.is_empty() {
+        if Tty.is_tty(1) == 0 {
+            std.os.write_stderr("bless: two files require an interactive terminal\n")
+            return 2
+        }
+        let other = std.os.open(second, std.os.O_RDONLY | std.os.O_NONBLOCK, 0)?
+        defer std.os.close_quiet(move other)
+        return interactive(fd, path, size, other, second)?
     }
     if Tty.is_tty(1) == 0 {
         let buf = std.bytes.Bytes.zeroed(BLOCK)
@@ -132,49 +151,7 @@ fn run(path: str) -> u8 needs { Tty, std.os.Libc, terminal.HostSys, std.os.ExitC
             std.os.write_raw_all(1, buf.view_range(0, n))?
         }
     }
-    let host = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: false })
-    defer { let _ = terminal.Host.close(move host) }
-    if !host.is_tty() {
-        std.os.write_stderr("bless: interactive input requires a terminal\n")
-        return 1
-    }
-    browse(mut host, fd, std.sys.stat_size(st).to_u64())?
-    0
-}
-
-test "sanitize terminal controls and fit wide text" {
-    assert display("a\x1b[31mb\x1b[0m\r", 10) == "ab"
-    assert display("한글", 4) == "한글"
-    assert display("한글", 3).str_width() <= 3
-}
-
-test "scan across block boundaries and preserve blank and unterminated lines" {
-    provide { std.sys.Host, std.os.Libc } {
-        let dir = std.r#test.TempDir.new()?
-        defer {
-            try { std.r#test.TempDir.close(move dir)? } catch { std.sys.IoError { .. } => { assert false } }
-        }
-        let path = dir.join("lines")?
-        let input = std.bytes.Bytes.new()
-        input.resize(BLOCK, 'x')
-        input.push_str("\n\nlast")
-        let size = input.len()
-        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move input))?
-        let fd = std.os.open(path, std.os.O_RDONLY, 0)?
-        defer std.os.close_quiet(move fd)
-        let w = Window { data: std.bytes.Bytes.zeroed(BLOCK), size }
-        let line = std.bytes.Bytes.new()
-        assert forward(mut w, fd, 0, mut line, 4)? == BLOCK + 1
-        assert line.to_str()? == "xxxx"
-        assert forward(mut w, fd, BLOCK + 1, mut line, 4)? == BLOCK + 2
-        assert line.is_empty()
-        assert forward(mut w, fd, BLOCK + 2, mut line, 4)? == size
-        assert line.to_str()? == "last"
-        assert previous(mut w, fd, size)? == BLOCK + 2
-        assert previous(mut w, fd, BLOCK + 2)? == BLOCK + 1
-        assert previous(mut w, fd, BLOCK + 1)? == 0
-        assert previous(mut w, fd, 0)? == 0
-    }
+    interactive(fd, path, size, fd, "")?
 }
 
 pub fn main() -> u8 {
@@ -184,13 +161,27 @@ pub fn main() -> u8 {
             try { std.sys.Stdio.write_out("bless 0.1.0\n")? } catch { std.sys.IoError { .. } => { return 1 } }
             return 0
         }
-        if args.len() != 1 || args[0] == "--help" {
-            std.os.write_stderr("Usage: bless FILE | --help | --version\n  j/k line   space/b page   g/G start/end   q quit\n")
-            return if args.len() == 1 { 0 } else { 2 }
+        let decode = args.len() > 0 && args[0] == "--bgzf"
+        if (decode && (args.len() < 2 || args.len() > 4)) || (!decode && (args.len() == 0 || args.len() > 2 || args[0] == "--help")) {
+            std.os.write_stderr("Usage: bless FILE [OTHER] | --help | --version\n       bless --bgzf FILE [VIRTUAL_OFFSET [COUNT]]\n  j/k line   space/b page   g/G start/end   q quit\n  H header  M metadata  i record  t table  h/l columns  F freeze\n  :freeze N  :col NAME  :chr10:3000000  Ctrl-O/I back/forward\n  w switch pane  s toggle sync  Esc cancel\n")
+            return if !decode && args.len() == 1 { 0 } else { 2 }
         }
-        try { run(args[0])? } catch {
+        try {
+            let offset = if args.len() >= 3 { std.num.parse_u64(args[2])? } else { 0u64 }
+            let limit = if args.len() == 4 { std.num.parse_u64(args[3])? } else { std.u64.MAX }
+            let second = if !decode && args.len() == 2 { args[1].clone() } else { "" }
+            run(args[if decode { 1u64 } else { 0u64 }], second, decode, offset, limit)?
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => {
+                std.os.write_stderr("bless: expected an unsigned decimal offset and count\n")
+                2
+            }
             std.os.Errno { code } => {
-                std.os.write_stderr("bless: file or terminal error (errno $code)\n")
+                if code == std.os.EINVAL {
+                    std.os.write_stderr("bless: invalid BGZF member or virtual offset (errno $code)\n")
+                } else {
+                    std.os.write_stderr("bless: file or terminal error (errno $code)\n")
+                }
                 1
             }
         }

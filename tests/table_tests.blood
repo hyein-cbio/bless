@@ -1,0 +1,69 @@
+namespace bless
+
+test "field_count and column_index preserve empty fields and exact header names" {
+    assert field_count("") == 1
+    assert field_count("\ta\t\t") == 4
+    let header = "#CHROM\tPOS\t\t이름\tPOS\tID\r"
+    assert field_count(header) == 6
+    assert column_index(header, "#CHROM") is .Some(0)
+    assert column_index(header, "CHROM") is .Some(0)
+    assert column_index(header, "POS") is .Some(1)
+    assert column_index(header, "이름") is .Some(3)
+    assert column_index(header, "ID") is .Some(5)
+    assert column_index(header, "pos").is_none()
+    assert column_index(header, "PO").is_none()
+    assert column_index("#OTHER\tID", "OTHER").is_none()
+}
+
+test "table_row aligns header and data by cell width across frozen and scrolled fields" {
+    assert table_row("name\tskip\tend", 32, 1, 1) == "name            end"
+    assert table_row("한글\tskip\tend", 32, 1, 1) == "한글            end"
+    assert table_row("é\tskip\tend", 32, 1, 1) == "é               end"
+    assert table_row("a\t\tc", 48, 0, 0) == "a                               c"
+    assert table_row("a\tb\tc\td", 48, 2, 1) == "a               b               d"
+    assert table_row("a\tb", 32, 1, 2) == "a"
+    assert table_row("a\tb", 32, 0, std.u64.MAX) == ""
+}
+
+test "max_frozen reserves a scrolling column on narrow panes" {
+    assert max_frozen(0) == 0
+    assert max_frozen(16) == 0
+    assert max_frozen(31) == 1
+    assert max_frozen(80) == 4
+    assert table_row("a\tb\tc", 0, 2, 1) == ""
+    assert table_row("a\tb\tc", 1, 2, 1) == "b"
+    assert table_row("a\tb\tc", 32, 2, 1) == "a               c"
+}
+
+test "inspect_row shows named values and numbers blank or absent labels" {
+    assert inspect_row("ID\t이름", "1\t한글", 1, 30) == "이름: 한글"
+    assert inspect_row("ID\t", "1\t\tlast", 1, 30) == "#2: "
+    assert inspect_row("ID", "1\t\tlast", 2, 30) == "#3: last"
+    assert inspect_row("", "", 0, 30) == "#1: "
+    assert inspect_row("ID", "1", 1, 30) == ""
+    assert inspect_row("ID", "abc", 0, 2) == "a…"
+    assert inspect_row("ID", "abc", 0, 0) == ""
+}
+
+test "table_row and inspect_row sanitize controls and invalid UTF-8 before fitting" {
+    let label = "\x1b[31mID\x1b[0m"
+    let data = std.bytes.Bytes.new()
+    data.push_str("\x1b[2J한\r")
+    data.push_byte(255)
+    data.push_str("\n")
+    assert table_row(data, 20, 0, 0) == "한�"
+    assert inspect_row(label, data, 0, 20) == "ID: 한�"
+    for width in 0u64..50u64 {
+        assert table_row("한글한글한글한글\t한글한글한글한글", width, 1, 0).str_width() <= width
+        assert inspect_row("긴 이름", "한글한글한글한글", 0, width).str_width() <= width
+    }
+}
+
+test "table_row and inspect_row reach fields after a long clipped value" {
+    let data = std.bytes.Bytes.new()
+    data.resize(BLOCK + 1, 'x')
+    data.push_str("\ttail")
+    assert table_row(data, 32, 0, 0) == "xxxxxxxxxxxxxx… tail"
+    assert table_row(data, 16, 0, 1) == "tail"
+    assert inspect_row("A\tB", data, 1, 20) == "B: tail"
+}

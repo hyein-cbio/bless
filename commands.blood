@@ -1,0 +1,203 @@
+namespace bless
+
+struct Location {
+    left: Place,
+    right: Place,
+    active_right: bool,
+}
+
+struct Session {
+    split: bool,
+    sync: bool = true,
+    active_right: bool = false,
+    back: Vec<Location> = [],
+    ahead: Vec<Location> = [],
+    prompt: bool = false,
+    input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    message: str = "",
+}
+
+fn remember(mut stack: Vec<Location>, move pos: Location) {
+    if stack.len() == 128 { stack = stack.slice(1, 128) }
+    stack.push(move pos)
+}
+
+fn snapshot(s: Session, a: Pane, b: Pane) -> Location {
+    Location { left: a.place, right: b.place, active_right: s.active_right }
+}
+
+fn history(mut s: Session, mut a: Pane, mut b: Pane, backwards: bool) {
+    let here = snapshot(s, a, b)
+    let dest = try {
+        if backwards { s.back.pop()? } else { s.ahead.pop()? }
+    } catch { std.NotFound { .. } => { s.message = "No more history"; return } }
+    if backwards { remember(mut s.ahead, move here) } else { remember(mut s.back, move here) }
+    a.place = dest.left
+    b.place = dest.right
+    s.active_right = dest.active_right
+}
+
+fn decimal(arg: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(arg)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+fn show_metadata(mut p: Pane) -> str {
+    if p.home == pane_home(p) { return "No folded metadata or sticky header" }
+    p.metadata = true
+    p.detail = p.home
+    ""
+}
+
+fn set_freeze(mut p: Pane, count: u64) -> str {
+    if count > max_frozen(p.width) || count >= p.columns {
+        return "Leave room for a scrolling column"
+    }
+    p.place.table = true
+    p.place.frozen = count
+    p.place.scroll = 0
+    ""
+}
+
+fn set_column(mut p: Pane, arg: str) -> str {
+    let col = match decimal(arg) {
+        .Some(n) => {
+            if n == 0 || n > p.columns { return "Column out of range" }
+            n - 1
+        },
+        .None => match column_index(p.header, arg) {
+            .Some(n) => n,
+            .None => { return "Unknown column" },
+        },
+    }
+    let frozen = std.num.min(max_frozen(p.width), p.place.frozen)
+    p.place.table = true
+    p.place.scroll = col - std.num.min(col, frozen)
+    ""
+}
+
+// Resolve both destinations before committing a synchronized jump. A failed
+// lookup must not leave one pane at a new location or discard forward history.
+fn jump(mut p: Pane, fd: std.os.Fd, mut other: Pane, other_fd: std.os.Fd, paired: bool, target: str) -> str needs { std.os.Libc } {
+    if !p.w.compressed || (paired && !other.w.compressed) { return "Jump requires BGZF and a .tbi or .csi index" }
+    try {
+        let dest = match locus(mut p.w, fd, p.path, target)? {
+            .Some(pos) => pos,
+            .None => { return "No matching position or usable index" },
+        }
+        if paired {
+            if locus(mut other.w, other_fd, other.path, target)? is .Some(pos) {
+                other.place.top = pos
+            } else { return "Other pane: no match or index; neither pane moved" }
+        }
+        p.place.top = dest
+        ""
+    } catch { std.os.Errno { .. } => "Cannot read position; check BGZF and index" }
+}
+
+fn command(mut p: Pane, fd: std.os.Fd, mut other: Pane, other_fd: std.os.Fd, paired: bool, text: str) -> str needs { std.os.Libc } {
+    if text == "header" { return show_metadata(mut p) }
+    if text.starts_with("freeze ") {
+        if decimal(text[7..].trim()) is .Some(n) { return set_freeze(mut p, n) }
+        return "Usage: :freeze N"
+    }
+    if text.starts_with("col ") { return set_column(mut p, text[4..].trim()) }
+    jump(mut p, fd, mut other, other_fd, paired, text)
+}
+
+fn local_key(mut p: Pane, fd: std.os.Fd, k: u8) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    if k == 'M' { return show_metadata(mut p) }
+    if k == 'i' && p.place.top < p.w.size {
+        let _ = forward(mut p.w, fd, p.place.top, mut p.line, RECORD_LIMIT + 1)?
+        p.inspect = true
+        p.detail = 0
+    }
+    if k == 'H' { toggle_header(mut p) }
+    if k == 't' { p.place.table = !p.place.table }
+    if k == 'F' {
+        let count = if p.place.frozen == 0 { 1u64 } else { 0u64 }
+        return set_freeze(mut p, count)
+    }
+    if k == 'h' || k == 'l' {
+        p.place.table = true
+        if k == 'h' && p.place.scroll > 0 { p.place.scroll -= 1 }
+        let frozen = std.num.min(max_frozen(p.width), p.place.frozen)
+        if k == 'l' && frozen + p.place.scroll + 1 < p.columns { p.place.scroll += 1 }
+    }
+    ""
+}
+
+fn detail_key(mut p: Pane, fd: std.os.Fd, k: u8) needs { std.os.Libc } fails { std.os.Errno } {
+    if k == 27 || k == 'q' || (p.inspect && k == 'i') || (p.metadata && k == 'M') {
+        p.metadata = false
+        p.inspect = false
+    } else { navigate(mut p, fd, k)? }
+}
+
+fn complete(mut s: Session, path: str) needs { std.os.Libc } {
+    let prefix = std.text.from_utf8_lossy(s.input)
+    let found = try { contig_completion(path, prefix)? } catch { std.os.Errno { .. } => .None }
+    if found is .Some(name) {
+        if name.len() <= 1023 && !terminal.has_term_hazard(name) {
+            s.input.clear()
+            s.input.push_str(name)
+            s.input.push_byte(':')
+        }
+    }
+}
+
+fn enter_command(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: std.os.Fd) needs { std.os.Libc } {
+    s.prompt = false
+    let text = std.text.from_utf8_lossy(s.input).trim()
+    if text.is_empty() { return }
+    if text == "back" || text == "forward" {
+        history(mut s, mut a, mut b, text == "back")
+        return
+    }
+    let here = snapshot(s, a, b)
+    let paired = s.split && s.sync
+    s.message = if s.active_right { command(mut b, other, mut a, fd, paired, text) }
+                else { command(mut a, fd, mut b, other, paired, text) }
+    if s.message.is_empty() && !a.metadata && !b.metadata {
+        remember(mut s.back, move here)
+        s.ahead.clear()
+    }
+}
+
+fn dispatch(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: std.os.Fd, k: u8) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    s.message = ""
+    if k == 3 { return false }
+    if s.prompt {
+        if k == 27 { s.prompt = false }
+        else if k == 13 || k == 10 { enter_command(mut s, mut a, fd, mut b, other) }
+        else if k == 9 {
+            if s.active_right { complete(mut s, b.path) } else { complete(mut s, a.path) }
+        } else if k == 127 || k == 8 {
+            let n = s.input.len()
+            if n > 0 {
+                n -= 1
+                while n > 0 && (s.input.view_of()[n] & 0xc0) == 0x80 { n -= 1 }
+                s.input.truncate(n)
+            }
+        } else if k >= 32 && s.input.len() < 1024 { s.input.push_byte(k) }
+        return true
+    }
+    if a.metadata || a.inspect { detail_key(mut a, fd, k)?; return true }
+    if b.metadata || b.inspect { detail_key(mut b, other, k)?; return true }
+    if k == 'q' { return false }
+    if k == ':' { s.prompt = true; s.input.clear(); return true }
+    if k == 15 || k == 9 { history(mut s, mut a, mut b, k == 15); return true }
+    if k == 'w' && s.split { s.active_right = !s.active_right; return true }
+    if k == 's' && s.split { s.sync = !s.sync; return true }
+    if k == 'j' || k == 'k' || k == 13 || k == 'g' || k == 'G' || k == 'b' || k == ' ' || k == 'f' {
+        let here = snapshot(s, a, b)
+        if !s.active_right || s.sync { navigate(mut a, fd, k)? }
+        if s.split && (s.active_right || s.sync) { navigate(mut b, other, k)? }
+        if (k == 'g' || k == 'G') && (here.left.top != a.place.top || here.right.top != b.place.top) {
+            remember(mut s.back, move here)
+            s.ahead.clear()
+        }
+    } else {
+        s.message = if s.active_right { local_key(mut b, other, k)? } else { local_key(mut a, fd, k)? }
+    }
+    true
+}

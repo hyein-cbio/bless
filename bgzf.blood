@@ -1,0 +1,195 @@
+namespace bless
+
+// BGZF virtual positions pack a compressed file offset and a 16-bit
+// in-block position. Never add a line length across block boundaries.
+const UNIT: u64 = 65536
+
+// The active member stays in Window. Keep the other validated members in
+// LRU order, moving their buffers rather than copying up to 64 KiB per hit.
+const MIN_RECENT: u64 = 2
+const MAX_RECENT: u64 = 8
+
+struct CachedBlock {
+    base: u64,
+    next: u64,
+    data: std.bytes.Bytes,
+}
+
+struct BlockCache {
+    recent: Vec<CachedBlock> = [],
+    limit: u64 = MIN_RECENT,
+    misses: u64 = 0,
+    // Unlike member keys, the range in Window.raw is in compressed bytes.
+    raw_start: u64 = 0,
+    raw_end: u64 = 0,
+}
+
+fn activate(mut w: Window, move block: CachedBlock) {
+    if w.next > w.base {
+        while w.cache.recent.len() >= w.cache.limit { let _ = w.cache.recent.try_remove(0) }
+        w.cache.recent.push(CachedBlock { base: w.base, next: w.next, data: move w.data })
+    }
+    w.data = move block.data
+    w.base = block.base
+    w.next = block.next
+    w.count = w.data.len()
+}
+
+fn reuse_member(mut w: Window, key: u64, reverse: bool) -> bool {
+    let i = w.cache.recent.len()
+    while i > 0 {
+        i -= 1
+        let block = w.cache.recent[i]
+        let boundary = if reverse { block.next } else { block.base }
+        if boundary != key { continue }
+        // Grow when the oldest retained member is still useful. A streaming
+        // scan with no reuse gradually returns to the small working set.
+        if i == 0 && w.cache.recent.len() == w.cache.limit {
+            w.cache.limit = std.num.min(MAX_RECENT, w.cache.limit * 2)
+        }
+        w.cache.misses = 0
+        let .Some(hit) = w.cache.recent.try_remove(i) else { return false }
+        activate(mut w, move hit)
+        return true
+    }
+    w.cache.misses += 1
+    if w.cache.misses >= w.cache.limit * 2 {
+        w.cache.limit = std.num.max(MIN_RECENT, w.cache.limit / 2)
+        w.cache.misses = 0
+    }
+    false
+}
+
+fn invalid_block() -> std.os.Errno { std.os.Errno { code: std.os.EINVAL } }
+
+fn read_exact(fd: std.os.Fd, offset: u64, mut dest: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let at: u64 = 0
+    while at < dest.len() {
+        let n = fd.pread(mut dest[at..], offset + at)?
+        if n == 0 { fail std.os.Errno { code: std.os.EIO } }
+        at += n
+    }
+}
+
+// Adjacent requests read ahead roughly two members in their direction,
+// using the previous compressed size as a hint. Never decode speculative
+// bytes. The first member and random seeks need only the requested range.
+fn compressed_range(mut w: Window, fd: std.os.Fd, start: u64, end: u64, reverse: bool) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+    if start >= w.cache.raw_start && end <= w.cache.raw_end { return start - w.cache.raw_start }
+    let from = start
+    let to = end
+    let ahead = std.num.clamp(2 * (w.next / UNIT - w.base / UNIT), 4096u64, UNIT)
+    if reverse && w.base / UNIT == end {
+        from -= std.num.min(from, ahead)
+    } else if !reverse && w.next > 0 && w.next / UNIT == start {
+        to = std.num.min(std.num.max(end, start + ahead), w.size / UNIT)
+    }
+    if to - from > w.raw.len() { w.raw.resize(2 * UNIT, 0) }
+    // Keep the header and any partial body already in the forward buffer.
+    let kept: u64 = 0
+    if !reverse && start >= w.cache.raw_start && start < w.cache.raw_end {
+        kept = w.cache.raw_end - start
+        w.raw.copy_within(0, start - w.cache.raw_start, kept)
+    }
+    w.cache.raw_end = 0
+    try { read_exact(fd, from + kept, mut w.raw.slice_mut(kept, to - from))? } catch {
+        std.os.Errno { code } => {
+            // An error outside the requested range must not fail this member.
+            if from == start && to == end { fail std.os.Errno { code } }
+            from = start
+            to = end
+            read_exact(fd, from, mut w.raw.slice_mut(0, to - from))?
+        }
+    }
+    w.cache.raw_start = from
+    w.cache.raw_end = to
+    start - from
+}
+
+// Standard bgzip header: FEXTRA, XLEN=6, BC subfield with a 2-byte BSIZE.
+fn member_size(d: [u8]) -> u64 {
+    if d.len() < 18 || d.load_u32_le(0) != 0x04088b1f || d.load_u16_le(10) != 6 || d.load_u32_le(12) != 0x00024342 { return 0 }
+    let n = d.load_u16_le(16).to_u64() + 1
+    if n < 28 { 0 } else { n }
+}
+
+fn decode_member(d: [u8]) -> std.bytes.Bytes fails { std.os.Errno } {
+    if d.len() < 28 || member_size(d) != d.len() { fail invalid_block() }
+    let end = d.len() - 8
+    let size = d.load_u32_le(end + 4).to_u64()
+    if size > UNIT { fail invalid_block() }
+    let opts = std.compress.deflate.Options { max_out: size, size_hint: size }
+    let result = try { std.compress.deflate.inflate_consumed(d[18..end], opts, 32768)? } catch { _ => { fail invalid_block() } }
+    if result.consumed != end - 18 || result.bytes.len() != size || std.hash.crc32(result.bytes) != d.load_u32_le(end) {
+        fail invalid_block()
+    }
+    std.bytes.Bytes.from_vec(move result.bytes)
+}
+
+fn load_member(mut w: Window, fd: std.os.Fd, base: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    if base >= w.size || w.size - base < 28 * UNIT { fail invalid_block() }
+    if w.base == base && w.next > base { return }
+    if reuse_member(mut w, base, false) { return }
+    let offset = base / UNIT
+    let header = compressed_range(mut w, fd, offset, offset + 18, false)?
+    let n = member_size(w.raw.view_range(header, header + 18))
+    if n == 0 || n > (w.size - base) / UNIT { fail invalid_block() }
+    let at = compressed_range(mut w, fd, offset, offset + n, false)?
+    let data = decode_member(w.raw.view_range(at, at + n))?
+    activate(mut w, CachedBlock { base, next: base + n * UNIT, data: move data })
+}
+
+// Skip empty members (including the usual EOF marker) at a block boundary.
+fn skip_empty(mut w: Window, fd: std.os.Fd, boundary: u64) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+    let pos = boundary
+    while pos < w.size {
+        load_member(mut w, fd, pos)?
+        if w.count > 0 { break }
+        pos = w.next
+    }
+    pos
+}
+
+// A predecessor must end exactly at this boundary. Check the nearest 64 KiB
+// only, so G needs neither a .gzi nor a scan from the start of the file.
+fn load_before(mut w: Window, fd: std.os.Fd, boundary: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    if w.next == boundary { return }
+    if reuse_member(mut w, boundary, true) { return }
+    let end = boundary / UNIT
+    let len = std.num.min(UNIT, end)
+    let at = compressed_range(mut w, fd, end - len, end, true)?
+    let d = w.raw.view_range(at, at + len)
+    let i: u64 = 0
+    while i + 28 <= len {
+        i = d.find_byte(i, len, 31)
+        if i + 28 > len { break }
+        if member_size(d[i..]) == len - i {
+            let decoded = try { decode_member(d[i..])? } catch { std.os.Errno { .. } => { i += 1; continue } }
+            activate(mut w, CachedBlock { base: (end - len + i) * UNIT, next: boundary, data: move decoded })
+            return
+        }
+        i += 1
+    }
+    fail invalid_block()
+}
+
+fn bgzf_window(size: u64) -> Window fails { std.os.Errno } {
+    if size == 0 || size > std.u64.MAX / UNIT { fail invalid_block() }
+    Window { data: std.bytes.Bytes.new(), raw: std.bytes.Bytes.zeroed(UNIT), size: size * UNIT, compressed: true }
+}
+
+fn extract(fd: std.os.Fd, size: u64, start: u64, limit: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    let w = bgzf_window(size)?
+    let pos = start
+    let remaining = limit
+    if pos >= w.size { fail invalid_block() }
+    while pos < w.size && remaining > 0 {
+        load_member(mut w, fd, pos - pos % UNIT)?
+        let offset = pos % UNIT
+        if offset > w.count { fail invalid_block() }
+        let n = std.num.min(remaining, w.count - offset)
+        if n > 0 { std.os.write_raw_all(1, w.data.view_range(offset, offset + n))? }
+        remaining -= n
+        pos = w.next
+    }
+}

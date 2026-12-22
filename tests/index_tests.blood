@@ -1,0 +1,147 @@
+namespace bless
+
+test "parse_locus accepts one-based positions, grouped digits and scales without overflow" {
+    assert parse_locus("chr10") == .Some(("chr10", 1u64))
+    assert parse_locus("chr10:3,000,000") == .Some(("chr10", 3000000u64))
+    assert parse_locus("chr10:3M") == .Some(("chr10", 3000000u64))
+    assert parse_locus("1:2k") == .Some(("1", 2000u64))
+    assert parse_locus("X:18446744073709551615") == .Some(("X", std.u64.MAX))
+    let bad: Vec<str> = ["", ":1", "chr10:", "chr10:0", "chr10:-1", "chr10:1:2", "chr10:3,00", "chr10:1,", "chr10:M", "chr10:3MM", "chr10:18446744073709551616", "chr10:18446744074G"]
+    for s in bad { assert parse_locus(s).is_none() }
+}
+
+fn index_member(mut dst: std.bytes.Bytes, data: [u8]) {
+    let header: Vec<u8> = [31, 139, 8, 4, 0, 0, 0, 0, 0, 255, 6, 0, 66, 67, 2, 0]
+    let payload = std.compress.deflate.deflate(data)
+    dst.push_bytes(header)
+    dst.push_u16_le((payload.len() + 25).to_u16())
+    dst.push_bytes(payload)
+    dst.push_u32_le(std.hash.crc32(data))
+    dst.push_u32_le(data.len().to_u32())
+}
+
+// Two non-adjacent leaf bins. CSI uses a different shift and depth from TBI.
+fn bed_index(csi: bool, second: u64, end: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    if csi {
+        b.push_str("CSI\x01")
+        b.push_u32_le(12)
+        b.push_u32_le(2)
+        b.push_u32_le(34)
+    } else {
+        b.push_str("TBI\x01")
+        b.push_u32_le(1)
+    }
+    b.push_u32_le(65536)
+    b.push_u32_le(1)
+    b.push_u32_le(2)
+    b.push_u32_le(3)
+    b.push_u32_le(35)
+    b.push_u32_le(0)
+    b.push_u32_le(6)
+    b.push_str("chr10\x00")
+    if csi { b.push_u32_le(1) }
+    b.push_u32_le(2)
+    b.push_u32_le(if csi { 9u32 } else { 4681u32 })
+    if csi { b.push_u64_le(0) }
+    b.push_u32_le(1)
+    b.push_u64_le(0)
+    b.push_u64_le(second)
+    b.push_u32_le(if csi { 25u32 } else { 4685u32 })
+    if csi { b.push_u64_le(second) }
+    b.push_u32_le(1)
+    b.push_u64_le(second)
+    b.push_u64_le(end)
+    if !csi {
+        b.push_u32_le(5)
+        b.push_u64_le(0)
+        for _ in 0u64..4 { b.push_u64_le(second) }
+    }
+    move b
+}
+
+test "locus follows TBI and CSI bins through gaps, split records and an unterminated last row" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer {
+            try { std.r#test.TempDir.close(move dir)? } catch { std.sys.IoError { .. } => { assert false } }
+        }
+        let path = dir.join("rows.bed.gz")?
+        let data = std.bytes.Bytes.new()
+        index_member(mut data, "chr10\t0\t4\nchr10\t8\t9\n")
+        let second = data.len() * UNIT
+        index_member(mut data, "chr10\t65")
+        let third = data.len() * UNIT + 10
+        index_member(mut data, "536\t65537\nchr10\t65540\t65541")
+        let w = bgzf_window(data.len())?
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move data))?
+        let fd = std.os.open(path, std.os.O_RDONLY, 0)?
+        defer std.os.close_quiet(move fd)
+        assert locus(mut w, fd, path, "chr10")?.is_none()
+        let extensions: Vec<str> = ["tbi", "csi"]
+        for ext in extensions {
+            let raw = bed_index(ext == "csi", second, w.size)
+            let compressed = std.bytes.Bytes.new()
+            index_member(mut compressed, raw.view_range(0, 23))
+            index_member(mut compressed, raw.view_range(23, raw.len()))
+            std.sys.Fs.write("$path.$ext", std.bytes.Bytes.into_vec(move compressed))?
+            assert contig_completion(path, "chr")? == .Some("chr10")
+            assert contig_completion(path, "chr2")?.is_none()
+            assert locus(mut w, fd, path, "chr1")?.is_none()
+            assert locus(mut w, fd, path, "chr10")? == .Some(0u64)
+            assert locus(mut w, fd, path, "chr10:2")? == .Some(10u64)
+            assert locus(mut w, fd, path, "chr10:40k")? == .Some(second)
+            assert locus(mut w, fd, path, "chr10:65,537")? == .Some(second)
+            assert locus(mut w, fd, path, "chr10:65538")? == .Some(third)
+            assert locus(mut w, fd, path, "chr10:65542")?.is_none()
+        }
+        // An unrelated damaged member must not be decoded for a later bin.
+        let damaged = std.sys.Fs.read(path)?
+        damaged[0] = 0
+        let other = dir.join("damaged.bed.gz")?
+        std.sys.Fs.write(other, damaged)?
+        std.sys.Fs.write("$other.csi", std.sys.Fs.read("$path.csi")?)?
+        let other_fd = std.os.open(other, std.os.O_RDONLY, 0)?
+        defer std.os.close_quiet(move other_fd)
+        let fresh = bgzf_window(w.size / UNIT)?
+        assert locus(mut fresh, other_fd, other, "chr10:40k")? == .Some(second)
+        assert locus(mut fresh, other_fd, other, "chr10")?.is_none()
+        std.sys.Fs.write("$path.csi", std.bytes.of_str("not BGZF"))?
+        assert locus(mut w, fd, path, "chr10")?.is_none()
+    }
+}
+
+test "tabix_row respects generic column order, metadata and exact contig and start" {
+    let index = Tabix { name: "chr1", tid: 0, refs: 1, seq: 3, begin: 2, meta: '#', zero_based: false, csi: false, shift: 14, depth: 5 }
+    assert tabix_row("a\t20\tchr1\r", index, 20)
+    assert !tabix_row("#\t20\tchr1", index, 20)
+    assert !tabix_row("a\t19\tchr1", index, 20)
+    assert !tabix_row("a\t20\tchr10", index, 20)
+    assert !tabix_row("a\t18446744073709551616\tchr1", index, 20)
+}
+
+fn test_tabix_range(raw: [u8]) -> Option<(u64, u64)> {
+    let r = std.bytes.Reader.new(raw)
+    let .Some(index) = tabix_header(mut r, "chr10", false) else { return .None }
+    tabix_range(mut r, index, 65536, 100 * UNIT)
+}
+
+test "tabix_header and tabix_range reject truncated records, huge counts, unsafe shifts and offsets" {
+    let b = bed_index(true, 40 * UNIT, 100 * UNIT)
+    assert test_tabix_range(b) == .Some((40 * UNIT, 100 * UNIT))
+    let i: u64 = 0
+    while i < b.len() {
+        assert test_tabix_range(b.view_range(0, i)).is_none()
+        i += 1
+    }
+    b.put_u32_le(8, 0xffffffff)
+    assert test_tabix_range(b).is_none()
+    assert test_tabix_range(bed_index(false, 40 * UNIT, 101 * UNIT)).is_none()
+    let tbi = bed_index(false, 40 * UNIT, 100 * UNIT)
+    assert test_tabix_range(tbi) == .Some((40 * UNIT, 100 * UNIT))
+    tbi.put_u32_le(50, 0xffffffff)
+    assert test_tabix_range(tbi).is_none()
+    tbi.put_u32_le(50, 1)
+    tbi.put_u32_le(32, 0xffffffff)
+    assert test_tabix_range(tbi).is_none()
+}
