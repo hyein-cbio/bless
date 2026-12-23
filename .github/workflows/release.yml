@@ -1,0 +1,179 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch: {} # Build and test only; never publish a manual run.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      number: ${{ steps.check.outputs.number }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check release budget policy
+        run: python3 -B tests/release_budget.py
+      - id: check
+        shell: bash
+        run: |
+          version=$(awk -F '"' '/^[[:space:]]*version:/ {print $2}' package.blood)
+          [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF != "refs/tags/v$version" ]]; then
+            echo "::error::Tag must match package.blood (v$version)"
+            exit 1
+          fi
+          echo "number=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+          - runner: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.version.outputs.number }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install pinned Blood toolchain
+        run: bash .github/scripts/install-blood.sh "$PLATFORM"
+      - name: Test and build native binary
+        shell: bash
+        run: |
+          blood --version
+          blood pkg fetch
+          blood check
+          blood test --release
+          python3 .github/scripts/build.py "$PLATFORM"
+          python3 .github/scripts/package.py "$VERSION" "$PLATFORM" ./bless
+      - name: Verify the selected Linux release binary
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: bash verification/linux.sh
+      - name: Report native release metrics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/metrics.py "$VERSION" "$PLATFORM" ./bless
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+      # Blood 0.0.19 has no Intel Mac or Windows compiler distribution.
+      - name: Cross-build Intel Mac with full LTO for cross-shard relocations
+        if: runner.os == 'macOS'
+        run: python3 .github/scripts/build.py macos-x86_64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.os == 'macOS'
+        with:
+          name: intel-binary
+          path: bless-intel
+          if-no-files-found: error
+      - name: Emit Windows LLVM IR and bootstrap script
+        if: runner.os == 'Linux'
+        run: blood build --release --target x86_64-pc-windows-msvc --emit ir -o win-ir
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.os == 'Linux'
+        with:
+          name: windows-ir
+          path: win-ir/
+          if-no-files-found: error
+
+  intel:
+    needs: [version, build]
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: intel-binary
+      - name: Verify on Intel hardware and package
+        run: |
+          chmod +x bless-intel
+          python3 .github/scripts/package.py '${{ needs.version.outputs.number }}' macos-x86_64 ./bless-intel
+      - name: Report Intel release metrics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/metrics.py '${{ needs.version.outputs.number }}' macos-x86_64 ./bless-intel
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-macos-x86_64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    needs: [version, build]
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: windows-ir
+          path: win-ir
+      - name: Link with LLVM and the Windows SDK
+        shell: pwsh
+        run: |
+          $env:CC = (Get-Command clang.exe).Source
+          python .github/scripts/build.py windows-x86_64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python .github/scripts/package.py '${{ needs.version.outputs.number }}' windows-x86_64 win-ir/blood0.exe
+      - name: Report Windows release metrics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/metrics.py '${{ needs.version.outputs.number }}' windows-x86_64 win-ir/blood0.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, build, intel, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Publish all four archives and checksums together
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.number }}
+        shell: bash
+        run: |
+          archives=(bless-"$VERSION"-{linux-x86_64,macos-arm64,macos-x86_64}.tar.gz "bless-$VERSION-windows-x86_64.zip")
+          sha256sum "${archives[@]}" > SHA256SUMS
+          notes="../.github/releases/$GITHUB_REF_NAME.md"
+          flags=(--generate-notes)
+          if [[ -f "$notes" ]]; then flags=(--notes-file "$notes"); fi
+          gh release create "$GITHUB_REF_NAME" "${archives[@]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" --title "bless $VERSION"

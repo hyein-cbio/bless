@@ -1,0 +1,29 @@
+name: Resource verification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install pinned Blood toolchain
+        run: bash .github/scripts/install-blood.sh linux-x86_64
+      - name: Test native resource properties
+        run: |
+          blood pkg fetch
+          blood check
+          BLOOD_NO_VERDICT_CACHE=1 blood test --release -k 'resource:'
+          blood build --release -o ./bless
+      - name: Audit read-only access, memory and I/O budgets
+        run: bash verification/linux.sh
