@@ -84,7 +84,7 @@ Use `blood map --sig std` and `blood map --sig terminal` to find APIs. Inspect a
 ## Release policy
 
 - Publish one GitHub Release for each pushed stable `vMAJOR.MINOR.PATCH` tag. Ordinary commits, local tags and manual workflow runs do not publish. Do not bump the version or push a tag without an explicit release request.
-- Before tagging, match `package.blood` and `bless --version` to the proposed version and run the Release workflow manually on the intended commit. Check the four archives before pushing the tag.
+- Before tagging, match `package.blood` and `./bls --version` to the proposed version and run the Release workflow manually on the intended commit. Check the four archives before pushing the tag.
 - `.github/workflows/release.yml` requires Windows x86-64, macOS x86-64, macOS arm64 and Linux x86-64. Each archive contains the executable, README and MIT license. Publish all four plus `SHA256SUMS` together, never a partial set. Do not bundle reference readers.
 - Keep each uncompressed release executable strictly below 1 MiB (1,048,576 bytes). The 512 KiB goal is informational. Stop at the first passing size: native builds try O3, O3 + full LTO, Os + full LTO, Oz + full LTO; Intel macOS always uses full LTO; Windows uses O3, Os, Oz via the LLVM bootstrap. Only size failures trigger another attempt. Never drop integrity checks, features or tests to meet the budget. Block publication if no variant fits or the chosen binary fails a smoke test.
 - Review each job summary for attempted flags, binary and archive sizes, dynamic imports and change from the latest published release on the same platform. A missing baseline is not a release failure.
@@ -99,7 +99,7 @@ After editing Blood code, run these commands from the repository root:
 blood check
 blood test
 blood lint main.blood stream.blood bgzf.blood index.blood index_cache.blood pane.blood table.blood screen.blood commands.blood mouse.blood tests/*_tests.blood
-blood build --release -o ./bless
+blood build --release -o ./bls
 ```
 
 - For sequential input, keep the terminal responsive before EOF. Preserve redirected bytes unless decoding was explicitly requested. Run `python3 -B tests/integration/streams.py` to check gzip, live pipes, cancellation and backward paging.
@@ -107,7 +107,7 @@ blood build --release -o ./bless
 - For interactive changes, run `python3 tests/integration/terminal.py` and `python3 tests/integration/viewer.py` against the release build. Add `--indexed` to the latter when `bgzip` and `tabix` are on PATH. Use synthetic fixtures; do not write indexes alongside user files.
 - Share the lazy index cache only within a pane, across Tab completion and jumps. Revalidate source and sidecar metadata on each lookup. Never use a stale cache after an error. The 16 MiB retention budget includes allocated buffer and directory capacities, and is distinct from the 64 MiB decode limit. Use `python3 -B benches/tabix.py` for first vs warm lookup measurements.
 - For BGZF changes, follow `reference/README.md` to compare the native reader against HTSlib and noodles. Keep `bgzf.blood` with `std.compress.deflate` as the only production BGZF reader. HTSlib and noodles are source-only references for tests and benchmarks. Do not bundle them, their binaries, or a backend selector with the pager. Never treat packed virtual offsets as linear byte counts.
-- Lint any other Blood files you change. Distinguish project findings from dependency advice in full `blood lint` output. Do not edit cached dependencies under `.blood/` or commit `.blood/` or the `./bless` binary.
-- Put Blood tests in `tests/*_tests.blood` under the same namespace as the implementation. Run `blood test --list` to check discovery. Add regression tests for behavior changes. Cover empty files, blank lines, trailing and missing final newlines, block boundaries, and long lines where relevant. For terminal changes, exercise navigation, resizing, and restoration on exit in a TTY or PTY. Check redirection with `./bless main.blood | cmp - main.blood`.
+- Lint any other Blood files you change. Distinguish project findings from dependency advice in full `blood lint` output. Do not edit cached dependencies under `.blood/` or commit `.blood/` or the `./bls` binary.
+- Put Blood tests in `tests/*_tests.blood` under the same namespace as the implementation. Run `blood test --list` to check discovery. Add regression tests for behavior changes. Cover empty files, blank lines, trailing and missing final newlines, block boundaries, and long lines where relevant. For terminal changes, exercise navigation, resizing, and restoration on exit in a TTY or PTY. Check redirection with `./bls main.blood | cmp - main.blood`.
 - For performance changes, run `python3 benches/pager.py` after a release build. Compare before and after under the same conditions and report the `less` version, input, setup, and medians. The benchmark measures only PTY output latency for the first page and `G` on a warm 64 MiB ASCII file. Do not generalize it to all workloads.
 - Report any checks you could not run and why.

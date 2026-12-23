@@ -2,7 +2,11 @@
 
 A terminal pager for plain text, gzip, BGZF and piped input, written in Blood. Open an indexed file, type `:chr10:3000000` and scroll around the matching position.
 
+The project is **bless**; the executable is **`bls`** (`bls.exe` on Windows). This avoids a collision with macOS `/usr/sbin/bless`. `./bls --version` still reports the project name.
+
 ## Get bless 0.2.0
+
+The published 0.2.0 archives predate the rename. Rename the extracted executable as shown below to follow the examples.
 
 Download one archive and `SHA256SUMS` from the [0.2.0 release](https://github.com/hyein-cbio/bless/releases/tag/v0.2.0). Each archive includes the pager, README and MIT license. No Blood installation is required to run the binary.
 
@@ -19,11 +23,12 @@ The x86-64 builds target x86-64-v3 CPUs. The macOS binaries are not notarized. F
 archive=bless-0.2.0-macos-arm64.tar.gz
 grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - && tar -xzf "$archive"
 cd "${archive%.tar.gz}"
-./bless --version
-./bless README.md
+mv ./bless ./bls
+./bls --version
+./bls README.md
 ```
 
-On Windows, compare the output of `Get-FileHash .\bless-0.2.0-windows-x86_64.zip -Algorithm SHA256` with the matching line in `SHA256SUMS` before extracting and running `bless.exe`.
+On Windows, compare the output of `Get-FileHash .\bless-0.2.0-windows-x86_64.zip -Algorithm SHA256` with the matching line in `SHA256SUMS` before extracting. Inside the extracted directory, run `Rename-Item .\bless.exe bls.exe`, then `.\bls.exe --version`.
 
 ## Build from source
 
@@ -33,19 +38,19 @@ Install [Blood](https://github.com/anomalyco/blood#get-started), then run these 
 blood check
 blood test
 blood lint main.blood stream.blood bgzf.blood index.blood index_cache.blood pane.blood table.blood screen.blood commands.blood mouse.blood tests/*_tests.blood
-blood build --release -o ./bless
-./bless main.blood
+blood build --release -o ./bls
+./bls main.blood
 ```
 
 ## Usage
 
 ```sh
-./bless matrix.tsv
-./bless sample.vcf.gz
-./bless first.vcf.gz second.vcf.gz
+./bls matrix.tsv
+./bls sample.vcf.gz
+./bls first.vcf.gz second.vcf.gz
 ```
 
-Use `--` before filenames that start with `--`, for example `./bless -- --help`. Conflicting options such as `--mouse --no-mouse` are rejected.
+Use `--` before filenames that start with `--`, for example `./bls -- --help`. Conflicting options such as `--mouse --no-mouse` are rejected.
 
 For an indexed file, type `:chr10:3000000` and press Enter. The first record **starting at or after** that position on chr10 becomes the top row. Scroll in either direction to see surrounding records. This is a jump, not an interval filter.
 
@@ -70,7 +75,7 @@ In two-file mode, the marker `>` identifies the active pane. Table settings and 
 
 ### Mouse controls (opt-in)
 
-Run `./bless --mouse matrix.tsv` or `./bless --mouse first.vcf.gz second.vcf.gz` in a terminal that forwards SGR mouse events. Mouse reporting is off by default (`--no-mouse`) so the terminal can select and copy text normally. Some terminals allow Shift-drag to select while mouse reporting is on.
+Run `./bls --mouse matrix.tsv` or `./bls --mouse first.vcf.gz second.vcf.gz` in a terminal that forwards SGR mouse events. Mouse reporting is off by default (`--no-mouse`) so the terminal can select and copy text normally. Some terminals allow Shift-drag to select while mouse reporting is on.
 
 | Gesture | Action |
 | --- | --- |
@@ -97,13 +102,13 @@ Use `t` for table layout and `H` for a sticky header if needed. Freezing must le
 ### Ordinary gzip and stdin
 
 ```sh
-./bless report.tsv.gz               # detect compression by content
-./bless first.gz second.gz          # two named files
-some_command | ./bless              # equivalent to some_command | ./bless -
-./bless < report.tsv.gz             # detect gzip on stdin too
-./bless report.gz > copy.gz         # preserve compressed bytes
-./bless --gzip report.gz > report   # explicitly decompress, checking to EOF
-cat report.gz | ./bless --gzip > report
+./bls report.tsv.gz               # detect compression by content
+./bls first.gz second.gz          # two named files
+some_command | ./bls              # equivalent to some_command | ./bls -
+./bls < report.tsv.gz             # detect gzip on stdin too
+./bls report.gz > copy.gz         # preserve compressed bytes
+./bls --gzip report.gz > report   # explicitly decompress, checking to EOF
+cat report.gz | ./bls --gzip > report
 ```
 
 Interactive stdin needs a controlling terminal (`/dev/tty` on macOS or Linux) for keyboard input. It cannot be combined with a second file. Interactive pipes are not supported on Windows. When stdout is redirected, the default is a byte-for-byte copy, including for stdin. Use `--gzip` for decoded output; concatenated members are supported.
@@ -117,10 +122,10 @@ Two-file mode requires a terminal. Plain files use a 32 KiB `pread` cache and by
 ## BGZF
 
 ```sh
-./bless example.bgz                     # interactive, detected by header
-./bless example.bgz > copy.bgz          # unchanged compressed bytes
-./bless --bgzf example.bgz > decoded    # explicit decompression
-./bless --bgzf example.bgz 0 256 > head # first 256 decoded bytes
+./bls example.bgz                     # interactive, detected by header
+./bls example.bgz > copy.bgz          # unchanged compressed bytes
+./bls --bgzf example.bgz > decoded    # explicit decompression
+./bls --bgzf example.bgz 0 256 > head # first 256 decoded bytes
 ```
 
 `bless` has one BGZF reader, written in Blood. It uses `std.compress.deflate` and validates each visited block's length, CRC32, and uncompressed size. HTSlib and noodles are optional reference programs, not build or runtime dependencies. It supports the standard 18-byte bgzip header (XLEN=6, BC only). No external tools or indexes are needed. Backward navigation checks up to 64 KiB of compressed input per preceding block. The status bar shows `compressed_offset:in_block_offset`. For `--bgzf FILE [VIRTUAL_OFFSET [COUNT]]`, pass the packed decimal offset `compressed_offset * 65536 + in_block_offset`, not a linear uncompressed byte offset. Raw output requires redirection.
@@ -154,4 +159,4 @@ Apple M5 Pro, macOS 27.3.1 arm64, Blood 0.0.19, HTSlib 1.24 and noodles-bgzf 0.5
 
 ### Plain-text pager
 
-After a release build, run `python3 benches/pager.py` from the project root. It creates a temporary 64 MiB file of 64-byte ASCII lines and compares `./bless` with `/usr/bin/less` on separate 80×24 pseudo-terminals. Two warmups precede ten alternating runs per program. The reported medians measure from releasing the child just before exec to receipt of the row 23 marker, then from sending `G` to receipt of the last line marker. This measures PTY output, not terminal painting, cold disk performance or general feature parity.
+After a release build, run `python3 benches/pager.py` from the project root. It creates a temporary 64 MiB file of 64-byte ASCII lines and compares `./bls` with `/usr/bin/less` on separate 80×24 pseudo-terminals. Two warmups precede ten alternating runs per program. The reported medians measure from releasing the child just before exec to receipt of the row 23 marker, then from sending `G` to receipt of the last line marker. This measures PTY output, not terminal painting, cold disk performance or general feature parity.

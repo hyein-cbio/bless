@@ -18,11 +18,11 @@ python3 -B tests/verification_audit.py
 For system checks, build the Linux release executable matching the Docker engine's architecture. On Linux:
 
 ```sh
-blood build --release -o ./bless
+blood build --release -o ./bls
 bash verification/linux.sh
 ```
 
-You can also pass `bash verification/linux.sh /absolute/path/to/linux/bless`. A macOS Mach-O binary cannot run in the container. Requirements: Bash, Python 3, Docker with Linux containers, cgroup v2 memory controls, and the ability to trace a child process. The Docker build fetches Ubuntu, Python, strace and tabix. The checks run offline, without privileged containers or added capabilities. Do not pass user files: the only input argument is the executable.
+You can also pass `bash verification/linux.sh /absolute/path/to/linux/bls`. A macOS Mach-O binary cannot run in the container. Requirements: Bash, Python 3, Docker with Linux containers, cgroup v2 memory controls, and the ability to trace a child process. The Docker build fetches Ubuntu, Python, strace and tabix. The checks run offline, without privileged containers or added capabilities. Do not pass user files: the only input argument is the executable.
 
 The resource workflow runs on pull requests, pushes to main, and manual dispatch. The release workflow also checks the selected Linux executable before allowing publication. A missing trace or unenforced memory limit fails the system check.
 

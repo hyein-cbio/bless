@@ -62,7 +62,7 @@ if __name__ == '__main__':
     with tempfile.NamedTemporaryFile() as f:
         f.writelines(f'row-{i:07} {"x" * 51}\n'.encode() for i in range(1 << 20))
         f.flush()
-        results = {'./bless': [], '/usr/bin/less': []}
+        results = {'./bls': [], '/usr/bin/less': []}
         for i in range(12):
             for exe in list(results)[::1 if i % 2 else -1]:
                 sample = measure(exe, f.name)

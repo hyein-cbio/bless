@@ -2,19 +2,23 @@
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
+import zipfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.github/scripts'))
 import build
+import metrics
+import package
 
 
 class ReleaseBudget(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.binary = Path(tmp.name) / 'bless'
+        self.binary = Path(tmp.name) / 'bls'
         self.attempts = []
         self.sizes = []
         for mock in [patch.object(build, 'report'), patch.object(build, 'compile_variant', self.compile)]:
@@ -26,6 +30,24 @@ class ReleaseBudget(unittest.TestCase):
         with self.binary.open('wb') as output:
             output.truncate(self.sizes.pop(0))
         return self.binary
+
+    def test_archive_keeps_project_name_but_ships_bls(self):
+        self.binary.write_bytes(b'pager')
+        out = self.binary.parent / 'dist'
+        for platform, suffix, exe in [('macos-arm64', '.tar.gz', 'bls'),
+                                      ('windows-x86_64', '.zip', 'bls.exe')]:
+            name = f'bless-1.2.3-{platform}'
+            with patch.object(package, 'Path', return_value=out):
+                package.package(self.binary, '1.2.3', platform)
+            archive = out / (name + suffix)
+            if suffix == '.zip':
+                with zipfile.ZipFile(archive) as z:
+                    members = z.namelist()
+            else:
+                with tarfile.open(archive) as t:
+                    members = t.getnames()
+            self.assertCountEqual(members, [f'{name}/{f}' for f in (exe, 'README.md', 'LICENSE')])
+            self.assertEqual(metrics.executable_size(archive), len(b'pager'))
 
     def test_first_success_does_not_chase_512_kib(self):
         self.sizes = [build.LIMIT - 1]

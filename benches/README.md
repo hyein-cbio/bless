@@ -1,5 +1,7 @@
 # Stock CLI benchmarks
 
+Historical measurements use the former executable name `bless`. For current builds, use `./bls`.
+
 These are historical measurements from local release builds of the development tree, **not** the published `v0.1.0` executable. The gzip and BGZF experiments ran separately on an Apple M5 Pro (15 logical CPUs), macOS 27.3.1 arm64, Blood 0.0.19. Tools: HTSlib `bgzip` and `tabix` 1.24, Apple gzip 487.60.2, pigz 2.8 and less 668. Times are wall-clock milliseconds; lower is better. Inputs were synthetic and warm in the filesystem cache.
 
 The [reference-reader benchmark](../reference/README.md#benchmarks) uses custom C and Rust readers, not the stock commands below. `benches/bgzf.py` and `benches/pager.py` do not reproduce these historical runs. The original CLI and PTY harnesses were temporary; the workloads and timing boundaries are recorded here.
@@ -63,7 +65,7 @@ The ranking reversed on the larger indexes. At measurement time `bless` reread a
 
 ## Lazy index cache
 
-Run `python3 -B benches/tabix.py` after a release build with `bgzip` and `tabix` on PATH. To alternate two builds on identical temporary fixtures, run `python3 -B benches/tabix.py /path/to/before ./bless`. The script uses Python 3.10+ and the PTY helper from `tests/integration/viewer.py`. It does not modify existing files or indexes.
+Run `python3 -B benches/tabix.py` after a release build with `bgzip` and `tabix` on PATH. To alternate two builds on identical temporary fixtures, run `python3 -B benches/tabix.py /path/to/before ./bls`. The script uses Python 3.10+ and the PTY helper from `tests/integration/viewer.py`. It does not modify existing files or indexes.
 
 The following is a separate paired comparison on the same M5 Pro with Blood 0.0.19 and HTSlib 1.24, using the indexed TSV fixtures above. Both executables were local release builds, differing by the cache changes. Seven fresh pager sessions per build and fixture, alternating order. First means the first jump **in an already opened pager**, not a cold OS cache. Five more warmups precede 60 random jumps across contigs and 60 on a single contig per session (420 samples per warm workload). Each response must contain all 23 expected IDs. Completion was timed once per warm session. Times include PTY input and repaint, not terminal painting.
 

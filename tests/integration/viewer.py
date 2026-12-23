@@ -13,7 +13,7 @@ import termios
 import time
 from contextlib import contextmanager
 
-BLESS = Path(__file__).resolve().parents[2] / 'bless'
+BLESS = Path(__file__).resolve().parents[2] / 'bls'
 
 
 @contextmanager

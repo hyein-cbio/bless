@@ -101,7 +101,7 @@ priv fn interactive(source: Source, path: str, other: Source, second: str, keybo
     let host = terminal.host_open_fds(keyboard, 1, terminal.HostOptions { mouse, kitty: false, probes: false })
     defer { let _ = terminal.Host.close(move host) }
     if !host.is_tty() {
-        std.os.write_stderr("bless: interactive input requires a terminal\n")
+        std.os.write_stderr("bls: interactive input requires a terminal\n")
         return 1
     }
     browse(mut host, source, other, move left, move right)?
@@ -119,7 +119,7 @@ struct RunOptions {
 }
 
 fn usage() needs { std.os.Libc } {
-    std.os.write_stderr("Usage: bless [--mouse | --no-mouse] [--] FILE [OTHER] | --help | --version  (plain text, gzip, BGZF)\n       command | bless [-]\n       bless --gzip [FILE|-] > decoded\n       bless --bgzf FILE [VIRTUAL_OFFSET [COUNT]]\n  j/k line   space/b page   g/G start/end   q quit\n  H header  M metadata  i record  t table  h/l columns  F freeze\n  :freeze N  :col NAME  :chr10:3000000  Ctrl-O/I back/forward\n  w switch pane  s toggle sync  Esc cancel\n  --mouse: click headers to freeze, wheel to scroll, double-click a record to inspect\n")
+    std.os.write_stderr("Usage: bls [--mouse | --no-mouse] [--] FILE [OTHER] | --help | --version  (plain text, gzip, BGZF)\n       command | bls [-]\n       bls --gzip [FILE|-] > decoded\n       bls --bgzf FILE [VIRTUAL_OFFSET [COUNT]]\n  j/k line   space/b page   g/G start/end   q quit\n  H header  M metadata  i record  t table  h/l columns  F freeze\n  :freeze N  :col NAME  :chr10:3000000  Ctrl-O/I back/forward\n  w switch pane  s toggle sync  Esc cancel\n  --mouse: click headers to freeze, wheel to scroll, double-click a record to inspect\n")
 }
 
 // Parse flags once. After --, even names like --help are literal paths.
@@ -170,16 +170,16 @@ priv fn run(options: RunOptions) -> u8 needs { Tty, std.os.Libc, std.sys.Env, st
     let second = options.second
     let tty_out = stdout_is_tty()
     if tty_out && !(options.mode is .View) {
-        std.os.write_stderr("bless: redirect raw output or omit the decoder flag for interactive viewing\n")
+        std.os.write_stderr("bls: redirect raw output or omit the decoder flag for interactive viewing\n")
         return 2
     }
     if options.mode is .Bgzf { .. } && path == "-" {
-        std.os.write_stderr("bless: --bgzf requires a seekable file; use --gzip - for a stream\n")
+        std.os.write_stderr("bls: --bgzf requires a seekable file; use --gzip - for a stream\n")
         return 2
     }
     if !tty_out {
         if !second.is_empty() {
-            std.os.write_stderr("bless: two files require an interactive terminal\n")
+            std.os.write_stderr("bls: two files require an interactive terminal\n")
             return 2
         }
         let fd = input_file(path)?
@@ -190,7 +190,7 @@ priv fn run(options: RunOptions) -> u8 needs { Tty, std.os.Libc, std.sys.Env, st
         return 0
     }
     if (path == "-" && (!second.is_empty() || stdin_is_tty())) || second == "-" {
-        std.os.write_stderr("bless: use stdin as a single piped or redirected input\n")
+        std.os.write_stderr("bls: use stdin as a single piped or redirected input\n")
         return 2
     }
     let source = open_source(path)?
@@ -202,11 +202,11 @@ priv fn run(options: RunOptions) -> u8 needs { Tty, std.os.Libc, std.sys.Env, st
     }
     if path == "-" {
         if std.os.target() is .Windows {
-            std.os.write_stderr("bless: interactive stdin needs a POSIX controlling terminal\n")
+            std.os.write_stderr("bls: interactive stdin needs a POSIX controlling terminal\n")
             return 2
         }
         let tty = try { std.os.open("/dev/tty", std.os.O_RDWR, 0)? } catch {
-            std.os.Errno { .. } => { std.os.write_stderr("bless: no controlling terminal for keyboard input\n"); return 1 }
+            std.os.Errno { .. } => { std.os.write_stderr("bls: no controlling terminal for keyboard input\n"); return 1 }
         }
         defer std.os.close_quiet(move tty)
         return interactive(source, path, source, "", tty.borrow().raw_fd(), options.mouse)?
@@ -223,20 +223,20 @@ pub fn main() -> u8 {
             run(options)?
         } catch {
             std.Malformed { .. } | std.Overflow { .. } => {
-                std.os.write_stderr("bless: expected an unsigned decimal offset and count\n")
+                std.os.write_stderr("bls: expected an unsigned decimal offset and count\n")
                 2
             }
             std.compress.gzip.Error.BadMagic | std.compress.gzip.Error.Corrupt | std.compress.gzip.Error.Truncated | std.compress.gzip.Error.ChecksumMismatch | std.compress.gzip.Error.OutputTooLarge => {
-                std.os.write_stderr("bless: invalid or truncated gzip stream\n")
+                std.os.write_stderr("bls: invalid or truncated gzip stream\n")
                 1
             }
             std.os.Errno { code } => {
                 if code == std.os.ESPIPE {
-                    std.os.write_stderr("bless: expected a regular file or - for stdin\n")
+                    std.os.write_stderr("bls: expected a regular file or - for stdin\n")
                 } else if code == std.os.EINVAL {
-                    std.os.write_stderr("bless: invalid BGZF member or virtual offset (errno $code)\n")
+                    std.os.write_stderr("bls: invalid BGZF member or virtual offset (errno $code)\n")
                 } else {
-                    std.os.write_stderr("bless: file or terminal error (errno $code)\n")
+                    std.os.write_stderr("bls: file or terminal error (errno $code)\n")
                 }
                 1
             }

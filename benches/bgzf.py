@@ -7,7 +7,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-READERS = [(ROOT / 'bless', '--bgzf'), (ROOT / 'reference/htslib/bless-htslib',),
+READERS = [(ROOT / 'bls', '--bgzf'), (ROOT / 'reference/htslib/bless-htslib',),
            (ROOT / 'reference/noodles/target/release/bless-noodles',)]
 
 

@@ -7,7 +7,7 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
-BLESS = ROOT / 'bless'
+BLESS = ROOT / 'bls'
 READERS = [(BLESS, '--bgzf'), (ROOT / 'reference/htslib/bless-htslib',),
            (ROOT / 'reference/noodles/target/release/bless-noodles',)]
 

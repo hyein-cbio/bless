@@ -10,7 +10,7 @@ import termios
 import time
 import zlib
 
-BLESS = Path(__file__).resolve().parents[2] / 'bless'
+BLESS = Path(__file__).resolve().parents[2] / 'bls'
 
 
 def member(data):

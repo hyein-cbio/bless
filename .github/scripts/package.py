@@ -34,7 +34,7 @@ def check(binary, version):
 def package(binary, version, platform):
     name = f'bless-{version}-{platform}'
     windows = platform == 'windows-x86_64'
-    files = [(binary, 'bless.exe' if windows else 'bless'), ('README.md', 'README.md'), ('LICENSE', 'LICENSE')]
+    files = [(binary, 'bls.exe' if windows else 'bls'), ('README.md', 'README.md'), ('LICENSE', 'LICENSE')]
     out = Path('dist')
     out.mkdir(exist_ok=True)
     if windows:

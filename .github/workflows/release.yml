@@ -77,14 +77,14 @@ jobs:
           blood check
           blood test --release
           python3 .github/scripts/build.py "$PLATFORM"
-          python3 .github/scripts/package.py "$VERSION" "$PLATFORM" ./bless
+          python3 .github/scripts/package.py "$VERSION" "$PLATFORM" ./bls
       - name: Verify the selected Linux release binary
         timeout-minutes: 10
         run: bash verification/linux.sh
       - name: Report native release metrics
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/metrics.py "$VERSION" "$PLATFORM" ./bless
+        run: python3 .github/scripts/metrics.py "$VERSION" "$PLATFORM" ./bls
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-linux-x86_64
@@ -138,15 +138,15 @@ jobs:
           blood check
           blood test --release
           python3 .github/scripts/build.py "$PLATFORM"
-          python3 .github/scripts/package.py "$VERSION" "$PLATFORM" ./bless
+          python3 .github/scripts/package.py "$VERSION" "$PLATFORM" ./bls
       - name: Check Apple Silicon architecture and minimum macOS version
         run: |
-          lipo ./bless -verify_arch arm64
-          xcrun vtool -show-build ./bless | grep -E 'minos 15\.0(\.0)?$'
+          lipo ./bls -verify_arch arm64
+          xcrun vtool -show-build ./bls | grep -E 'minos 15\.0(\.0)?$'
       - name: Report native release metrics
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/metrics.py "$VERSION" "$PLATFORM" ./bless
+        run: python3 .github/scripts/metrics.py "$VERSION" "$PLATFORM" ./bls
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-macos-arm64
@@ -167,11 +167,11 @@ jobs:
       - name: Verify on Intel hardware and package
         run: |
           python3 .github/scripts/build.py macos-x86_64
-          python3 .github/scripts/package.py '${{ needs.version.outputs.number }}' macos-x86_64 ./bless-intel
+          python3 .github/scripts/package.py '${{ needs.version.outputs.number }}' macos-x86_64 ./bls-intel
       - name: Report Intel release metrics
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/metrics.py '${{ needs.version.outputs.number }}' macos-x86_64 ./bless-intel
+        run: python3 .github/scripts/metrics.py '${{ needs.version.outputs.number }}' macos-x86_64 ./bls-intel
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-macos-x86_64
@@ -190,9 +190,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 .github/scripts/build.py macos-arm64
-          xcrun vtool -show-build ./bless | grep -E 'minos 15\.0(\.0)?$'
-          python3 .github/scripts/package.py "$VERSION" macos-arm64 ./bless --arm-candidate
-          python3 .github/scripts/metrics.py "$VERSION" macos-arm64 ./bless
+          xcrun vtool -show-build ./bls | grep -E 'minos 15\.0(\.0)?$'
+          python3 .github/scripts/package.py "$VERSION" macos-arm64 ./bls --arm-candidate
+          python3 .github/scripts/metrics.py "$VERSION" macos-arm64 ./bls
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: inputs.cross_arm64
         with:

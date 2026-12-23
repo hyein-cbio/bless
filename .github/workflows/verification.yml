@@ -24,6 +24,6 @@ jobs:
           blood pkg fetch
           blood check
           BLOOD_NO_VERDICT_CACHE=1 blood test --release -k 'resource:'
-          blood build --release -o ./bless
+          blood build --release -o ./bls
       - name: Audit read-only access, memory and I/O budgets
         run: bash verification/linux.sh

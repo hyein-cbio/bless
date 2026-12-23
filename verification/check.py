@@ -92,7 +92,7 @@ def run(files, steps, exit_code=0):
         log = Path(tmp) / 'trace'
         paths = [arg for p in ROOT.iterdir() for arg in ('-P', str(p))]
         cmd = ['strace', '-qq', '-f', '-yy', '-s', '256', '-o', str(log),
-               '-e', 'trace=%file,%desc,%memory', *paths, '/bless', *map(str, files)]
+               '-e', 'trace=%file,%desc,%memory', *paths, '/bls', *map(str, files)]
         pid, master = pty.fork()
         if pid == 0:
             resource.setrlimit(resource.RLIMIT_FSIZE, (4 * MiB, 4 * MiB))

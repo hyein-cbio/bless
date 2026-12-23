@@ -15,10 +15,10 @@ def executable_size(archive):
     # Read metadata only: do not unpack downloaded archives on the runner.
     if archive.suffix == '.zip':
         with zipfile.ZipFile(archive) as z:
-            sizes = [m.file_size for m in z.infolist() if Path(m.filename).name == 'bless.exe']
+            sizes = [m.file_size for m in z.infolist() if Path(m.filename).name in ('bls.exe', 'bless.exe')]
     else:
         with tarfile.open(archive, 'r:gz') as t:
-            sizes = [m.size for m in t if m.isfile() and Path(m.name).name == 'bless']
+            sizes = [m.size for m in t if m.isfile() and Path(m.name).name in ('bls', 'bless')]
     if len(sizes) != 1:
         raise ValueError(f'Expected one executable in {archive.name}')
     return sizes[0]

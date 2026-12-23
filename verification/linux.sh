@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 -B tests/verification_audit.py
-binary=${1:-./bless}
+binary=${1:-./bls}
 [[ -x "$binary" ]] || { echo 'Build the Linux release executable first.' >&2; exit 1; }
 binary=$(cd "$(dirname "$binary")" && pwd -P)/$(basename "$binary")
 fixtures=$(mktemp -d)
@@ -16,4 +16,4 @@ args=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privi
 docker run "${args[@]}" --user "$(id -u):$(id -g)" -v "$fixtures:/fixtures:rw" "$image" --prepare
 chmod 755 "$fixtures"
 docker run "${args[@]}" --user 65534:65534 --memory=256m --memory-swap=256m \
-  -v "$fixtures:/fixtures:ro" -v "$binary:/bless:ro" "$image"
+  -v "$fixtures:/fixtures:ro" -v "$binary:/bls:ro" "$image"

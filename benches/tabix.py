@@ -88,7 +88,7 @@ def bench(path, step, binaries, rounds):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--rounds', type=int, default=7)
-    parser.add_argument('binaries', nargs='*', type=Path, default=[ROOT / 'bless'])
+    parser.add_argument('binaries', nargs='*', type=Path, default=[ROOT / 'bls'])
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error('rounds must be positive')

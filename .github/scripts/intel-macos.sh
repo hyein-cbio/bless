@@ -22,5 +22,5 @@ for shard in "$tmp"/ir/*.ll; do
 done
 # Full LTO resolves Blood's cross-shard relative symbols before Mach-O emission.
 clang --target="$target" "-O$opt" -march=x86-64-v3 -ffp-contract=off -flto \
-  -Wno-override-module "$tmp"/ir/*.ll -o ./bless-intel
-lipo ./bless-intel -verify_arch x86_64
+  -Wno-override-module "$tmp"/ir/*.ll -o ./bls-intel
+lipo ./bls-intel -verify_arch x86_64

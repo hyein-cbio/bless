@@ -1,6 +1,8 @@
 .blood/
 /.pi/
 .DS_Store
-/bless
+/bls
+/bls.exe
+/bls-intel
 /reference/noodles/target/
 /reference/htslib/bless-htslib
