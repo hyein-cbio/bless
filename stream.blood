@@ -1,0 +1,163 @@
+namespace bless
+
+// The pager always reads a seekable descriptor. For sequential inputs this
+// is an exclusively created scratch file; only bytes requested so far exist.
+linear struct Source {
+    fd: std.os.Fd,
+    upstream: Option<std.os.Fd>,
+    cleanup: str,
+    size: u64,
+    bgzf: bool,
+    pipe: bool,
+}
+
+fn close_source(move source: Source) needs { std.os.Libc } {
+    let Source { fd, upstream, cleanup, .. } = source
+    std.os.close_quiet(move fd)
+    if !cleanup.is_empty() { std.os.unlink_quiet(cleanup) }
+    if move upstream is .Some(input) { std.os.close_quiet(move input) }
+}
+
+fn scratch() -> (std.os.Fd, str) needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { std.os.Errno } {
+    let dir = std.sys.temp_dir_for(std.path.host_flavor())
+    let (pid, seed) = std.sys.Fs.temp_seed("bless")
+    let path = std.os.temp_name(dir, "bless", pid, seed)
+    let fd = std.os.open(path, std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL, 384)?
+    if std.os.target() is .Windows { return (move fd, move path) }
+    // No named copy of piped or decompressed data survives an abnormal exit.
+    try { std.os.unlink(path)? } catch {
+        std.os.Errno { code } => { std.os.close_quiet(move fd); fail std.os.Errno { code } }
+    }
+    (move fd, "")
+}
+
+fn input_file(path: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    if path == "-" { return std.os.from_raw(0) }
+    let fd = std.os.open(path, std.os.O_RDONLY | std.os.O_NONBLOCK, 0)?
+    errdefer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if (std.sys.stat_mode(st) & 0xf000) != 0x8000 { fail std.os.Errno { code: std.os.ESPIPE } }
+    move fd
+}
+
+fn open_source(path: str) -> Source needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { std.os.Errno } {
+    let input = input_file(path)?
+    errdefer std.os.close_quiet(move input)
+    if path != "-" {
+        let size = std.sys.stat_size(input.fstat()?).to_u64()
+        let prefix = std.bytes.Bytes.zeroed(std.num.min(size, 18u64))
+        read_exact(input, 0, mut prefix.slice_mut(0, prefix.len()))?
+        let bgzf = member_size(prefix) != 0
+        // A corrupt BC subfield must not bypass the BGZF reader's size checks.
+        if !bgzf && prefix.len() >= 14 && prefix.view_of().load_u32_le(0) == 0x04088b1f && prefix.view_of().load_u16_le(12) == 0x4342 { fail invalid_block() }
+        if bgzf || prefix.len() < 2 || prefix.view_of().load_u16_le(0) != 0x8b1f {
+            return Source { fd: move input, upstream: .None, cleanup: "", size, bgzf, pipe: false }
+        }
+    }
+    let (fd, cleanup) = scratch()?
+    Source { fd: move fd, upstream: .Some(move input), cleanup: move cleanup, size: 0, bgzf: false, pipe: path == "-" }
+}
+
+struct Feed {
+    decoder: std.compress.gzip.Decoder = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX }),
+    buf: std.bytes.Bytes = std.bytes.Bytes.new(),
+    out: Vec<u8> = [],
+    held: u64 = 0,
+    sniff: bool = false,
+    gzip: bool = false,
+    eof: bool = false,
+    done: bool = false,
+}
+
+// False means a live pipe has no bytes ready. Never wait on stdin while the
+// terminal is in raw mode. A split gzip signature is held until byte two.
+fn feed_step(mut f: Feed, input: std.os.Fd, poll: bool) -> bool needs { std.os.Libc } fails { std.os.Errno, std.compress.gzip.Error } {
+    f.out.clear()
+    if f.buf.is_empty() { f.buf.resize(BLOCK, 0) }
+    if f.gzip {
+        if f.eof {
+            let _ = f.decoder.finish_bounded(UNIT, mut f.out)?
+            f.done = f.decoder.is_finished()
+            return true
+        }
+        let _ = f.decoder.push_bounded(f.buf.view_range(0, 0), UNIT, mut f.out)?
+        if !f.out.is_empty() { return true }
+    }
+    if poll {
+        let ready = std.os.term_poll(input.borrow().raw_fd(), std.os.POLLIN, 0)
+        if ready == 0 || ready == -std.os.EINTR { return false }
+        if ready < 0 { fail std.os.Errno { code: -ready } }
+    }
+    let n = input.read(mut f.buf.slice_mut(f.held, BLOCK))?
+    f.eof = n == 0
+    let len = f.held + n
+    let bytes = f.buf.view_range(0, len)
+    if f.sniff {
+        if !f.eof && len == 1 && bytes[0] == 31 { f.held = 1; return true }
+        f.sniff = false
+        f.held = 0
+        f.gzip = len >= 2 && bytes.load_u16_le(0) == 0x8b1f
+    }
+    if f.gzip {
+        let _ = f.decoder.push_bounded(bytes, UNIT, mut f.out)?
+    } else {
+        f.out = bytes.to_vec()
+        f.done = f.eof
+    }
+    true
+}
+
+fn copy_input(fd: std.os.Fd, gzip: bool) needs { std.os.Libc } fails { std.os.Errno, std.compress.gzip.Error } {
+    let feed = Feed { gzip }
+    while !feed.done {
+        let _ = feed_step(mut feed, fd, false)?
+        if !feed.out.is_empty() { std.os.write_raw_all(1, feed.out)? }
+    }
+}
+
+fn source_pane(source: Source, path: str) -> Pane needs { std.os.Libc } fails { std.os.Errno } {
+    let w = if source.bgzf { bgzf_window(source.size)? } else {
+        Window { data: std.bytes.Bytes.zeroed(BLOCK), size: source.size }
+    }
+    let p = open_pane(source.fd, path, move w)?
+    p.streaming = source.upstream.is_some()
+    p.feed.sniff = source.pipe
+    p.feed.gzip = p.streaming && !source.pipe
+    p.detect_header = p.streaming
+    p
+}
+
+fn wants_input(p: Pane) -> bool {
+    p.streaming && !p.inspect && !p.metadata && (p.to_end || p.after >= p.w.size)
+}
+
+fn pump(mut p: Pane, source: Source) -> bool needs { std.os.Libc } fails { std.os.Errno, std.compress.gzip.Error } {
+    if !wants_input(p) { return false }
+    if source.upstream is .Some(input) {
+        let previous_size = p.w.size
+        // Permit a larger batch for explicit end jumps, but yield to keys
+        // between batches even when the producer never closes the pipe.
+        for _ in 0u64..8 {
+            if !feed_step(mut p.feed, input, source.pipe)? { break }
+            if !p.feed.out.is_empty() {
+                std.os.write_all(source.fd, p.feed.out)?
+                p.w.size += p.feed.out.len()
+                p.w.count = 0
+            }
+            if p.feed.done { p.streaming = false; break }
+            if !p.to_end && p.w.size > previous_size { break }
+        }
+        if previous_size == p.w.size && p.streaming { return false }
+        if p.detect_header {
+            // Once the user has navigated, new bytes must not reset the viewport.
+            if p.place.top == p.header_at { discover_header(mut p, source.fd)? }
+            else { p.detect_header = false }
+        }
+        if p.to_end && !p.streaming {
+            p.to_end = false
+            navigate(mut p, source.fd, 'G')?
+        }
+        return true
+    }
+    false
+}

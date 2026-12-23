@@ -1,0 +1,54 @@
+namespace bless
+
+test "paint reuses the first row with its exact boundary and current preview limit" {
+    provide { std.sys.Host, std.os.Libc } {
+        let (fd, path) = scratch()?
+        defer {
+            std.os.close_quiet(move fd)
+            if !path.is_empty() { std.os.unlink_quiet(path) }
+        }
+        let input = std.bytes.Bytes.new()
+        input.push_str("first")
+        input.resize(RECORD_LIMIT + BLOCK, 'x')
+        let second = input.len() + 1
+        input.push_str("\nsecond")
+        std.os.write_all(fd, input)?
+        let p = open_pane(fd, "plain", Window { data: std.bytes.Bytes.zeroed(BLOCK), size: input.len() })?
+        let frame = std.bytes.Bytes.new()
+        paint(mut p, fd, mut frame, 0, 12, 2)?
+        assert frame.to_str()?.starts_with("first") && frame.to_str()?.ends_with("second")
+        assert p.next == second && p.after == input.len() && p.visible[1] == second
+        assert !p.clipped && p.header.len() == RECORD_LIMIT + 1
+        p.place.table = true
+        frame.clear()
+        paint(mut p, fd, mut frame, 0, 48, 2)?
+        assert p.clipped && p.next == second && frame.to_str()?.ends_with("second")
+        navigate(mut p, fd, 'j')?
+        assert p.place.top == second
+    }
+}
+
+test "paint never treats a previous stream EOF as a line break" {
+    provide { std.sys.Host, std.os.Libc } {
+        let (fd, path) = scratch()?
+        defer {
+            std.os.close_quiet(move fd)
+            if !path.is_empty() { std.os.unlink_quiet(path) }
+        }
+        std.os.write_all(fd, "one")?
+        let p = Pane { path: "-", streaming: true, w: Window { data: std.bytes.Bytes.zeroed(BLOCK), size: 3 } }
+        discover_header(mut p, fd)?
+        let frame = std.bytes.Bytes.new()
+        paint(mut p, fd, mut frame, 0, 40, 2)?
+        assert frame.to_str()? == "one"
+        // Simulate growth after the streaming header discovery budget is spent.
+        std.os.write_all(fd, "more\nlast")?
+        p.w.size = 12
+        p.w.count = 0
+        p.streaming = false
+        frame.clear()
+        paint(mut p, fd, mut frame, 0, 40, 2)?
+        assert frame.to_str()?.starts_with("onemore") && frame.to_str()?.ends_with("last")
+        assert p.next == 8 && p.after == 12
+    }
+}

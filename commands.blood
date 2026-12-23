@@ -170,6 +170,9 @@ fn enter_command(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other:
 }
 
 fn dispatch(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: std.os.Fd, k: u8) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    // Keyboard commands and Escape all interrupt a pending G.
+    a.to_end = false
+    b.to_end = false
     s.message = ""
     if k == 3 { return false }
     if s.prompt {
@@ -198,7 +201,7 @@ fn dispatch(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: std.
         let here = snapshot(s, a, b)
         if !s.active_right || s.sync { navigate(mut a, fd, k)? }
         if s.split && (s.active_right || s.sync) { navigate(mut b, other, k)? }
-        if (k == 'g' || k == 'G') && (here.left.top != a.place.top || here.right.top != b.place.top) {
+        if (k == 'g' || k == 'G') && (a.to_end || b.to_end || here.left.top != a.place.top || here.right.top != b.place.top) {
             remember(mut s.back, move here)
             s.ahead.clear()
         }

@@ -1,0 +1,49 @@
+namespace bless
+
+test "gzip feed bounds each output step and reads concatenated members" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer {
+            try { std.r#test.TempDir.close(move dir)? } catch { std.sys.IoError { .. } => { assert false } }
+        }
+        let path = dir.join("opaque")?
+        let raw = std.bytes.Bytes.new()
+        raw.resize(4 * UNIT, 'a')
+        let packed = std.compress.gzip.compress(raw)
+        packed.push_bytes(std.compress.gzip.compress("last\n"))
+        std.sys.Fs.write(path, packed)?
+        let source = open_source(path)?
+        defer close_source(move source)
+        let p = source_pane(source, path)?
+        assert p.streaming && p.feed.gzip && !p.w.compressed
+        assert pump(mut p, source)?
+        assert p.w.size > 0 && p.w.size <= UNIT
+        assert p.streaming
+        p.to_end = true
+        p.rows = 1
+        while p.streaming { assert pump(mut p, source)? }
+        assert p.w.size == 4 * UNIT + 5
+        let line = std.bytes.Bytes.new()
+        assert forward(mut p.w, source.fd, 0, mut line, 3)? == p.w.size
+        assert line.to_str()? == "aaa"
+        let tail = std.bytes.Bytes.zeroed(5)
+        read_exact(source.fd, 4 * UNIT, mut tail.slice_mut(0, 5))?
+        assert tail.to_str()? == "last\n"
+    }
+}
+
+test "stream sniffing preserves a single partial magic byte at EOF" {
+    provide { std.sys.Host, std.os.Libc } {
+        let (fd, path) = scratch()?
+        defer {
+            std.os.close_quiet(move fd)
+            if !path.is_empty() { std.os.unlink_quiet(path) }
+        }
+        let _ = fd.pwrite("\x1f", 0)?
+        let f = Feed { sniff: true }
+        assert feed_step(mut f, fd, false)?
+        assert f.held == 1 && f.out.is_empty()
+        assert feed_step(mut f, fd, false)?
+        assert f.done && !f.gzip && f.out.len() == 1 && f.out[0] == 31
+    }
+}

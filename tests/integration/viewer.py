@@ -1,5 +1,6 @@
 """Exercise interactive tables, history, and two indexed files in a real PTY."""
 import argparse
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -16,11 +17,13 @@ BLESS = Path(__file__).resolve().parents[2] / 'bless'
 
 
 @contextmanager
-def viewer(*files):
+def viewer(*files, stdin_fd=None, binary=BLESS, rows=8, columns=120):
     pid, fd = pty.fork()
     if pid == 0:
-        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 8, 120, 0, 0))
-        os.execl(BLESS, BLESS, *files)
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
+        if stdin_fd is not None:
+            os.dup2(stdin_fd, 0)
+        os.execl(binary, binary, *files)
 
     def send(keys, *markers, absent=()):
         if keys:
@@ -33,6 +36,7 @@ def viewer(*files):
                 raise AssertionError((keys, markers, data[-1200:]))
             chunk = os.read(fd, 65536)
             assert chunk, (keys, data[-1200:])
+            send.wire.extend(chunk)
             data.extend(chunk)
             frame = data.split(b'\x1b[2J')[-1]
             if frame.endswith(b'\x1b[0m') and b'\x1b[7m' in frame and all(m in frame for m in markers):
@@ -42,6 +46,7 @@ def viewer(*files):
     def resize(rows, columns):
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
 
+    send.wire = bytearray()
     send.resize = resize
     try:
         yield send
@@ -52,14 +57,22 @@ def viewer(*files):
                 pid = None
                 assert status == 0
                 break
-            time.sleep(.005)
+            # Closing the controlling TTY on macOS may wait for the master
+            # to consume the terminal restoration escape sequences.
+            if select.select([fd], [], [], .005)[0]:
+                try:
+                    send.wire.extend(os.read(fd, 65536))
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                time.sleep(.001)
         else:
             raise TimeoutError('pager did not quit')
     finally:
+        os.close(fd)
         if pid is not None:
             os.kill(pid, 9)
             os.waitpid(pid, 0)
-        os.close(fd)
 
 
 def tables(root):

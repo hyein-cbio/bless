@@ -2,6 +2,7 @@ namespace bless
 
 // Bound the preview even if a single record spans thousands of BGZF members.
 const RECORD_LIMIT: u64 = 1048576
+const HEADER_SCAN_LIMIT: u64 = 8 * 1024 * 1024
 
 @derive(Copy)
 struct Place {
@@ -21,6 +22,8 @@ struct Pane {
     home: u64 = 0,
     header_at: u64 = 0,
     body: u64 = 0,
+    // A streaming preview may end at a temporary EOF rather than at LF.
+    header_partial: bool = false,
     header: std.bytes.Bytes = std.bytes.Bytes.new(),
     line: std.bytes.Bytes = std.bytes.Bytes.new(),
     place: Place = Place {},
@@ -31,9 +34,14 @@ struct Pane {
     next: u64 = 0,
     after: u64 = 0,
     rows: u64 = 0,
+    visible: Vec<u64> = [],
     columns: u64 = 1,
     width: u64 = 0,
     clipped: bool = false,
+    feed: Feed = Feed {},
+    streaming: bool = false,
+    detect_header: bool = false,
+    to_end: bool = false,
 }
 
 fn starts(data: [u8], prefix: [u8]) -> bool {
@@ -46,15 +54,20 @@ fn open_pane(fd: std.os.Fd, path: str, move w: Window) -> Pane needs { std.os.Li
         p.source_stamp = .Some(std.sys.stat_meta(fd.fstat()?))
         p.home = skip_empty(mut p.w, fd, 0)?
     }
+    discover_header(mut p, fd)?
+    p
+}
+
+fn discover_header(mut p: Pane, fd: std.os.Fd) needs { std.os.Libc } fails { std.os.Errno } {
     let at = p.home
     let scanned: u64 = 0
     // Don't mistake Markdown headings or shell comments for metadata.
-    let structured = path.ends_with(".vcf") || path.ends_with(".vcf.gz") || path.ends_with(".vcf.bgz")
+    let structured = p.path.ends_with(".vcf") || p.path.ends_with(".vcf.gz") || p.path.ends_with(".vcf.bgz")
     // Stop looking for a header after a bounded run of leading metadata.
     while at < p.w.size {
         let end = forward(mut p.w, fd, at, mut p.header, RECORD_LIMIT + 1)?
         if at == p.home && (starts(p.header, "##fileformat=") || starts(p.header, "##gff-version")) { structured = true }
-        if !structured || !starts(p.header, "##") || scanned >= 8388608 {
+        if !structured || !starts(p.header, "##") || scanned >= HEADER_SCAN_LIMIT || (at == p.home && end == p.w.size) {
             p.body = end
             break
         }
@@ -67,15 +80,18 @@ fn open_pane(fd: std.os.Fd, path: str, move w: Window) -> Pane needs { std.os.Li
         p.body = forward(mut p.w, fd, at, mut p.header, RECORD_LIMIT + 1)?
     }
     p.header_at = at
+    p.header_partial = p.streaming && p.body == p.w.size
+    // Only structured inputs can still be waiting for a header after ## lines.
+    let metadata_only = structured && starts(p.header, "##")
+    p.detect_header = p.streaming && p.w.size <= HEADER_SCAN_LIMIT && (p.header_partial || metadata_only)
     p.place.top = at
     p.columns = field_count(p.header)
     p.place.table = p.columns > 1
-    let named = starts(p.header, "#CHROM\t") || path.ends_with(".tsv") || path.ends_with(".tsv.gz") || path.ends_with(".tsv.bgz")
+    let named = starts(p.header, "#CHROM\t") || p.path.ends_with(".tsv") || p.path.ends_with(".tsv.gz") || p.path.ends_with(".tsv.bgz")
     if p.place.table && named && p.body < p.w.size {
         p.place.sticky = true
         p.place.top = p.body
     }
-    p
 }
 
 fn pane_home(p: Pane) -> u64 {
@@ -105,6 +121,7 @@ fn formatted(p: Pane, data: [u8]) -> str {
 
 fn paint(mut p: Pane, fd: std.os.Fd, mut frame: std.bytes.Bytes, x: u64, width: u64, height: u64) needs { std.os.Libc } fails { std.os.Errno } {
     p.width = width
+    p.visible.clear()
     p.clipped = false
     if p.inspect {
         // The record does not change while the inspector is open.
@@ -134,16 +151,22 @@ fn paint(mut p: Pane, fd: std.os.Fd, mut frame: std.bytes.Bytes, x: u64, width: 
     let limit = if p.place.table && !p.metadata { RECORD_LIMIT + 1 } else { width * 8 + 32 }
     let first = true
     while row < height && p.after < end {
-        p.after = forward(mut p.w, fd, p.after, mut p.line, limit)?
+        p.visible.push(p.after)
+        // Header discovery already found the next row, even when this one
+        // spans many blocks. Borrow its preview instead of scanning it again.
+        let cached = p.after == p.header_at && p.body > p.after && (!p.header_partial || p.body == p.w.size)
+        if cached { p.after = p.body }
+        else { p.after = forward(mut p.w, fd, p.after, mut p.line, limit)? }
+        let line = if cached { p.header.view_range(0, std.num.min(limit, p.header.len())) } else { p.line.view_of() }
         if first {
             p.next = p.after
             if !p.metadata && p.place.table {
-                p.columns = std.num.max(field_count(p.header), field_count(p.line))
+                p.columns = std.num.max(field_count(p.header), field_count(line))
             }
             first = false
         }
-        if p.line.len() > RECORD_LIMIT { p.clipped = true }
-        let text = if p.metadata { display(p.line, width) } else { formatted(p, p.line) }
+        if line.len() > RECORD_LIMIT { p.clipped = true }
+        let text = if p.metadata { display(line, width) } else { formatted(p, line) }
         cell(mut frame, x, row, text)
         row += 1
     }
@@ -159,7 +182,10 @@ fn pane_status(p: Pane) -> str {
     let clipped = if p.clipped { " [truncated]" } else { "" }
     if p.inspect { return "Record  ${p.detail + 1}/${p.columns}$clipped  i/Esc return" }
     let top = p.place.top
-    let location = if p.w.compressed { "BGZF ${top / UNIT}:${top % UNIT}" } else { "$top/${p.w.size} B" }
+    let source = if p.feed.gzip { "gzip " } else if p.path == "-" { "stdin " } else { "" }
+    let location = if p.w.compressed { "BGZF ${top / UNIT}:${top % UNIT}" } else { "$source$top/${p.w.size} B" }
+    if p.to_end { return "$location  reading to end (Esc cancels)  q quit" }
+    if p.streaming && p.after == p.w.size { return "$location  reading...  q quit" }
     let status = if p.after == p.w.size { "(END)" } else { "space/b page" }
     if !p.place.table { return "$location  $status  q quit" }
     let frozen = std.num.min(p.place.frozen, max_frozen(p.width))
@@ -178,6 +204,7 @@ fn navigate(mut p: Pane, fd: std.os.Fd, key: u8) needs { std.os.Libc } fails { s
         }
         return
     }
+    if key == 'G' && p.streaming && !p.metadata { p.to_end = true; return }
     let top = if p.metadata { p.detail } else { p.place.top }
     let home = if p.metadata { p.home } else { pane_home(p) }
     let end = if p.metadata { pane_home(p) } else { p.w.size }
