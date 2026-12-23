@@ -1,0 +1,74 @@
+version: 2.1
+
+# Independent Apple Silicon validation. Publishing remains in GitHub Actions.
+jobs:
+  macos-arm64:
+    macos:
+      xcode: "26.6.0"
+    resource_class: m4pro.medium
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      BLOOD_NO_VERDICT_CACHE: "1"
+    steps:
+      - checkout:
+          method: full
+      - run:
+          name: Install the pinned Blood compiler
+          command: |
+            test "$(uname -m)" = arm64
+            root=$(mktemp -d)
+            bash .github/scripts/install-blood.sh macos-arm64 "$root"
+            printf 'export PATH="%s/toolchain:$PATH"\n' "$root" >> "$BASH_ENV"
+      - run:
+          name: Check and test on Apple Silicon
+          command: |
+            blood --version
+            blood pkg fetch
+            blood check
+            blood test --release
+            python3 tests/release_budget.py
+      - run:
+          name: Build and exercise the native pager
+          command: |
+            python3 .github/scripts/build.py macos-arm64
+            lipo ./bless -verify_arch arm64
+            xcrun vtool -show-build ./bless | grep -E 'minos 15\.0(\.0)?$'
+            python3 tests/integration/terminal.py
+            python3 tests/integration/viewer.py
+            python3 tests/integration/mouse.py
+            python3 tests/integration/streams.py
+      - run:
+          name: Cross-build Intel macOS and check the deployment target
+          command: |
+            python3 .github/scripts/build.py macos-x86_64
+            xcrun vtool -show-build ./bless-intel | grep -E 'minos 15\.0(\.0)?$'
+      - run:
+          name: Smoke-test and package only binaries that run on this VM
+          command: |
+            version=$(awk -F '"' '/^[[:space:]]*version:/ {print $2}' package.blood)
+            [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            package() {
+              python3 .github/scripts/package.py "$version" "$1" "$2"
+              python3 .github/scripts/metrics.py "$version" "$1" "$2"
+            }
+            package macos-arm64 ./bless
+            if /usr/bin/arch -x86_64 /usr/bin/true; then
+              package macos-x86_64 ./bless-intel
+            else
+              echo 'Rosetta unavailable: Intel execution and packaging skipped.'
+            fi
+            (cd dist && shasum -a 256 *.tar.gz > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+      - store_artifacts:
+          path: dist
+          destination: macos
+
+workflows:
+  macos-validation:
+    # GitHub App: only-build-prs, with fork builds disabled in CircleCI.
+    when: >-
+      pipeline.event.name == "api" or
+      (pipeline.event.name == "push" and pipeline.event.github.ref == "refs/heads/main") or
+      (pipeline.event.name == "pull_request" and
+      (pipeline.event.action == "opened" or pipeline.event.action == "synchronize" or pipeline.event.action == "reopened"))
+    jobs:
+      - macos-arm64

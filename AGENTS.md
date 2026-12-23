@@ -76,6 +76,11 @@ Use `blood map --sig std` and `blood map --sig terminal` to find APIs. Inspect a
 - Keep Blood `verify` test-only. Run `BLOOD_NO_VERDICT_CACHE=1 blood test --release -k resource:` and `python3 -B tests/verification_audit.py`. On Linux, build the release binary and run `bash verification/linux.sh`. See `verification/README.md` for coverage and limits.
 - Do not relax budgets to silence failures. Review measured workloads and document exceptions such as sequential EOF scans or very long records.
 
+## macOS CI
+
+- `.circleci/config.yml` defines independent Apple Silicon builds for `main`, same-repository PRs and manual API runs. Validate it with `circleci config validate`. Use the [GitHub App setup](.circleci/README.md) with fork builds disabled; running macOS jobs can consume credits.
+- CircleCI stores its own native macOS archive and checksum for inspection. It does not publish to GitHub or automatically replace the artifacts tested by the release workflow.
+
 ## Release policy
 
 - Publish one GitHub Release for each pushed stable `vMAJOR.MINOR.PATCH` tag. Ordinary commits, local tags and manual workflow runs do not publish. Do not bump the version or push a tag without an explicit release request.

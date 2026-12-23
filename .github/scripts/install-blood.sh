@@ -6,10 +6,13 @@ case "$1" in
   macos-arm64) digest=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128 ;;
   *) exit 2 ;;
 esac
-cd "$RUNNER_TEMP"
+# Other CI providers pass a private temporary directory and set PATH themselves.
+cd "${2:-$RUNNER_TEMP}"
 curl -fLsS --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-$1.tar.gz" -o blood.tar.gz
 echo "$digest  blood.tar.gz" | shasum -a 256 -c -
 mkdir toolchain
 tar -xzf blood.tar.gz -C toolchain
 chmod +x toolchain/blood
-echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
+if [[ $# -eq 1 ]]; then
+  echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
+fi
