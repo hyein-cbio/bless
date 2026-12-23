@@ -1,0 +1,27 @@
+namespace bless
+
+test "CLI separates input files from explicit decompression" {
+    let .Some(pipe) = parse_options([])? else { assert false; return }
+    assert pipe.mode is .View && pipe.path == "-" && !pipe.mouse
+    let .Some(pair) = parse_options(["--mouse", "left", "right"])? else { assert false; return }
+    assert pair.mode is .View && pair.mouse && pair.path == "left" && pair.second == "right"
+    let .Some(gzip) = parse_options(["--gzip"])? else { assert false; return }
+    assert gzip.mode is .Gzip && gzip.path == "-"
+    let .Some(block) = parse_options(["--bgzf", "data", "65537", "8"])? else { assert false; return }
+    assert block.mode is .Bgzf { offset: 65537, limit: 8 }
+    let .Some(all) = parse_options(["--bgzf", "data"])? else { assert false; return }
+    assert all.mode is .Bgzf { offset: 0, limit: std.u64.MAX }
+}
+
+test "CLI rejects ambiguous flags and honors literal paths after --" {
+    assert parse_options(["--mouse", "--no-mouse", "file"])?.is_none()
+    assert parse_options(["--gzip", "--bgzf", "file"])?.is_none()
+    assert parse_options(["--bgzf"])?.is_none()
+    assert parse_options(["--gzip", "left", "right"])?.is_none()
+    assert parse_options(["one", "two", "three"])?.is_none()
+    assert parse_options(["--unknown"])?.is_none()
+    let .Some(help) = parse_options(["--gzip", "--help"])? else { assert false; return }
+    assert help.mode is .Help
+    let .Some(files) = parse_options(["--", "--help", "--mouse"])? else { assert false; return }
+    assert files.mode is .View && files.path == "--help" && files.second == "--mouse"
+}

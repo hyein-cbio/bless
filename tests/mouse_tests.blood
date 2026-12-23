@@ -1,0 +1,50 @@
+namespace bless
+
+test "SGR clicks survive fragmented reads and the next key is independent" {
+    let input = Input {}
+    let first: [u8] = "\x1b[<0;2"
+    let last: [u8] = "0;1M"
+    for c in first { assert key_byte(mut input, c) == 0 }
+    assert input.escape != .Idle
+    for c in last { assert key_byte(mut input, c) == 0 }
+    assert input.escape == .Idle
+    let decoder = terminal.decoder()
+    let event = terminal.next_event(input.report, mut decoder, true)
+    assert event is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 19, row: 0, .. }
+    assert key_byte(mut input, 'q') == 'q'
+}
+
+test "SGR input is bounded and a malformed report cannot trigger a key" {
+    let input = Input {}
+    let start: [u8] = "\x1b[<"
+    for c in start { assert key_byte(mut input, c) == 0 }
+    for _ in 0u64..1000 { assert key_byte(mut input, '9') == 0 }
+    assert key_byte(mut input, 'M') == 0
+    assert input.report.is_empty()
+    assert key_byte(mut input, 'j') == 'j'
+}
+
+test "header hit testing respects actual columns and the pinned edge" {
+    let p = example_pane()
+    p.header.push_str("A\tB\tC\tD\tE\tF")
+    p.place = Place { sticky: true, table: true, frozen: 2, scroll: 2 }
+    assert header_column(p, 0) == .Some(1u64)
+    assert header_column(p, 16) == .Some(2u64)
+    assert freeze_edge(p, 31)
+    assert header_column(p, 32) == .Some(5u64)
+    assert header_column(p, 64).is_none()
+    assert header_column(p, 96).is_none()
+    assert drag_freeze(mut p, 47) && p.place.frozen == 3
+    assert drag_freeze(mut p, 0) && p.place.frozen == 0
+    p.place.sticky = false
+    assert header_column(p, 1).is_none()
+}
+
+test "double clicks require matching time, cell and record" {
+    let ptr = Pointer {}
+    assert !double_click(mut ptr, 0, 0, 100, 10)
+    assert !double_click(mut ptr, 0, 0, 101, 20)
+    assert !double_click(mut ptr, 0, 0, 101, 500000000)
+    assert double_click(mut ptr, 0, 0, 101, 500000100)
+    assert !double_click(mut ptr, 0, 0, 101, 500000200)
+}

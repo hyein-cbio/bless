@@ -1,0 +1,183 @@
+namespace bless
+
+// Coordinates are zero-based terminal cells, never byte positions in a row.
+@derive(Eq, Copy)
+enum Drag { None, Split, Freeze }
+
+struct Pointer {
+    width: u64 = 0,
+    height: u64 = 0,
+    divider: u64 = 0,
+    drag: Drag = .None,
+    hint: str = "",
+    hover_slot: u64 = 0,
+    hover_right: bool = false,
+    last_time: u64 = 0,
+    last_col: u64 = 0,
+    last_row: u64 = 0,
+    last_record: u64 = 0,
+}
+
+fn split_at(ptr: Pointer) -> u64 {
+    if ptr.divider == 0 || ptr.width < 15 { return ptr.width / 2 }
+    std.num.clamp(ptr.divider, 7u64, ptr.width - 8)
+}
+
+fn reset_pointer(mut ptr: Pointer) {
+    ptr.hint = ""
+    ptr.hover_slot = 0
+    ptr.drag = .None
+    ptr.last_time = 0
+}
+
+fn double_click(mut ptr: Pointer, x: u64, y: u64, record: u64, now: u64) -> bool {
+    if ptr.last_time != 0 && ptr.last_col == x && ptr.last_row == y && ptr.last_record == record && now - ptr.last_time <= 400000000 {
+        ptr.last_time = 0
+        return true
+    }
+    ptr.last_time = now
+    ptr.last_col = x
+    ptr.last_row = y
+    ptr.last_record = record
+    false
+}
+
+fn freeze_edge(p: Pane, x: u64) -> bool {
+    let n = std.num.min(p.place.frozen, max_frozen(p.width))
+    p.place.table && n > 0 && x + 1 == n * COLUMN_CELLS
+}
+
+// Map the scrolling slots back to the original columns; a pinned slot never
+// moves. Do not interpret blank space beyond the last header as a column.
+fn header_column(p: Pane, x: u64) -> Option<u64> {
+    if !p.place.table || !p.place.sticky || x >= p.width { return .None }
+    let slot = x / COLUMN_CELLS
+    let n = std.num.min(p.place.frozen, max_frozen(p.width))
+    let col = if slot < n { slot } else { slot + p.place.scroll }
+    if col >= p.columns || col >= field_count(p.header) { return .None }
+    .Some(col + 1)
+}
+
+fn hover_hint(p: Pane, x: u64) -> (str, u64) {
+    if freeze_edge(p, x) { return ("Drag to resize frozen columns", 0u64) }
+    if header_column(p, x) is .Some(n) {
+        let slot = x / COLUMN_CELLS + 1
+        if n == p.place.frozen { return ("Click to unfreeze", slot) }
+        if n > max_frozen(p.width) || n == p.columns { return ("Leave room for a scrolling column", 0u64) }
+        return ("Click to freeze through column $n", slot)
+    }
+    ("", 0u64)
+}
+
+fn highlight_header(mut frame: std.bytes.Bytes, p: Pane, ptr: Pointer, origin: u64) {
+    let x = (ptr.hover_slot - 1) * COLUMN_CELLS
+    let .Some(n) = header_column(p, x) else { return }
+    let header = p.header.view_of()
+    let .Some(start) = field_start(header, 0, n - 1) else { return }
+    let width = std.num.min(COLUMN_CELLS - 1, p.width - x)
+    let end = field_preview_end(header, start, width)
+    let text = display_field(header[start..end], width)
+    // The cursor is at the last painted row, even for the top left slot.
+    frame.push_str("\x1b[1;${origin + x + 1}H\x1b[7m$text\x1b[0m")
+}
+
+fn drag_freeze(mut p: Pane, x: u64) -> bool {
+    let limit = std.num.min(max_frozen(p.width), p.columns - 1)
+    let n = std.num.min(limit, (x + 1 + COLUMN_CELLS / 2) / COLUMN_CELLS)
+    if n == p.place.frozen { return false }
+    let _ = set_freeze(mut p, n)
+    true
+}
+
+fn click_pane(mut s: Session, mut p: Pane, fd: std.os.Fd, x: u64, y: u64, now: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    let height = s.pointer.height - if s.split { 2u64 } else { 1u64 }
+    let header = p.place.sticky && height > 1
+    if freeze_edge(p, x) {
+        s.pointer.drag = .Freeze
+        s.pointer.last_time = 0
+        return
+    }
+    if header && y == 0 {
+        s.pointer.last_time = 0
+        if header_column(p, x) is .Some(n) {
+            s.message = set_freeze(mut p, if n == p.place.frozen { 0u64 } else { n })
+        }
+        return
+    }
+    let index = if header { y - 1 } else { y }
+    if index >= p.visible.len() { return }
+    let record = p.visible[index]
+    if double_click(mut s.pointer, x, y, record, now) {
+        let _ = forward(mut p.w, fd, record, mut p.line, RECORD_LIMIT + 1)?
+        p.inspect = true
+        p.detail = 0
+    }
+}
+
+fn mouse_event(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: std.os.Fd, ev: terminal.Event, now: u64) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let .Mouse { kind, button, col, row, mods, .. } = ev else { return false }
+    if s.prompt { return false }
+    let x = col.to_u64()
+    let y = row.to_u64()
+    let width = s.pointer.width
+    let height = s.pointer.height
+    let mid = split_at(s.pointer)
+    let right = s.split && x > mid
+    let local = if right { x - mid - 1 } else { x }
+    let body = height - if s.split { 2u64 } else { 1u64 }
+    if kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_RELEASE {
+        let drag = s.pointer.drag
+        if kind == terminal.MOUSE_RELEASE { s.pointer.drag = .None }
+        if button != 0 || drag == .None { return false }
+        if drag == .Split {
+            s.pointer.divider = std.num.clamp(x, 7u64, width - 8)
+            return s.pointer.divider != mid
+        }
+        if s.active_right { return drag_freeze(mut b, x - std.num.min(x, mid + 1)) }
+        return drag_freeze(mut a, x)
+    }
+    if kind == terminal.MOUSE_MOVE || kind == terminal.MOUSE_LEAVE {
+        let (hint, slot) = if kind == terminal.MOUSE_LEAVE || y >= body || x >= width || a.inspect || a.metadata || b.inspect || b.metadata { ("", 0u64) }
+            else if s.split && x == mid { ("Drag to resize panes; double-click to center", 0u64) }
+            else if y != 0 || body < 2 { ("", 0u64) }
+            else if right { hover_hint(b, local) } else { hover_hint(a, local) }
+        if s.pointer.hint == hint && s.pointer.hover_slot == slot && (slot == 0 || right == s.pointer.hover_right) { return false }
+        s.pointer.hover_slot = slot
+        s.pointer.hover_right = right
+        s.pointer.hint = move hint
+        return true
+    }
+    if x >= width || y >= height - 1 { return false }
+    let detail = a.inspect || a.metadata || b.inspect || b.metadata
+    if kind == terminal.MOUSE_PRESS {
+        if button != 0 || mods != 0 || detail { return false }
+        s.pointer.hint = ""
+        s.pointer.hover_slot = 0
+        s.pointer.drag = .None
+        s.message = ""
+        if s.split && x == mid {
+            if double_click(mut s.pointer, x, y, std.u64.MAX, now) { s.pointer.divider = 0 }
+            else { s.pointer.drag = .Split }
+            return true
+        }
+        if s.active_right != right { s.pointer.last_time = 0 }
+        s.active_right = right
+        if y >= body { return true }
+        if right { click_pane(mut s, mut b, other, local, y, now)? }
+        else { click_pane(mut s, mut a, fd, local, y, now)? }
+        return true
+    }
+    if y >= body || (s.split && x == mid) || (detail && right != s.active_right) { return false }
+    let vertical = kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN
+    let horizontal = kind == terminal.MOUSE_SCROLL_LEFT || kind == terminal.MOUSE_SCROLL_RIGHT
+    if !vertical && !horizontal { return false }
+    let backwards = kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_LEFT
+    let table = if right { b.place.table } else { a.place.table }
+    let header = y == 0 && body > 1 && table && !detail && (if right { b.place.sticky } else { a.place.sticky })
+    let across = horizontal || header || (mods & terminal.MOD_SHIFT) != 0
+    if across && (detail || !table) { return false }
+    let key: u8 = if across { if backwards { 'h' } else { 'l' } } else if backwards { 'k' } else { 'j' }
+    reset_pointer(mut s.pointer)
+    s.active_right = right
+    dispatch(mut s, mut a, fd, mut b, other, key)?
+}

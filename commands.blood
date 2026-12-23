@@ -8,6 +8,7 @@ struct Location {
 
 struct Session {
     split: bool,
+    pointer: Pointer = Pointer {},
     sync: bool = true,
     active_right: bool = false,
     back: Vec<Location> = [],
@@ -170,7 +171,7 @@ fn enter_command(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other:
 }
 
 fn dispatch(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: std.os.Fd, k: u8) -> bool needs { std.os.Libc } fails { std.os.Errno } {
-    // Keyboard commands and Escape all interrupt a pending G.
+    // Keyboard, Escape timeout and wheel commands all interrupt a pending G.
     a.to_end = false
     b.to_end = false
     s.message = ""

@@ -16,7 +16,7 @@ fn draw(mut frame: std.bytes.Bytes, s: Session, mut a: Pane, fd: std.os.Fd, mut 
             frame.push_str(display("Resize to compare", width))
             return
         }
-        let mid = width / 2
+        let mid = split_at(s.pointer)
         let right = width - mid - 1
         paint(mut a, fd, mut frame, 0, mid, height - 2)?
         paint(mut b, other, mut frame, mid + 1, right, height - 2)?
@@ -30,10 +30,15 @@ fn draw(mut frame: std.bytes.Bytes, s: Session, mut a: Pane, fd: std.os.Fd, mut 
     } else {
         paint(mut a, fd, mut frame, 0, width, height - 1)?
     }
+    if s.pointer.hover_slot != 0 {
+        if s.pointer.hover_right { highlight_header(mut frame, b, s.pointer, split_at(s.pointer) + 1) }
+        else { highlight_header(mut frame, a, s.pointer, 0) }
+    }
     let status = if s.prompt {
         let command = display(s.input, 2048)
         ui.tokens.fit(":$command▏", width, .Left)
     } else if !s.message.is_empty() { display(s.message, width) }
+    else if !s.pointer.hint.is_empty() { display(s.pointer.hint, width) }
     else {
         let info = if s.active_right { pane_status(b) } else { pane_status(a) }
         ui.tokens.fit(" bless  $info ", width, .Right)
@@ -45,28 +50,50 @@ fn draw(mut frame: std.bytes.Bytes, s: Session, mut a: Pane, fd: std.os.Fd, mut 
 
 // Keep split escape sequences out of the command prompt. A lone Esc is
 // delivered after a short timeout; bracketed paste never runs pager commands.
+@derive(Copy, Eq)
+enum EscapeState { Idle, Esc, Sequence, Mouse, DiscardMouse }
+
 struct Input {
     bytes: std.bytes.Bytes = std.bytes.Bytes.zeroed(512),
     at: u64 = 0,
     count: u64 = 0,
-    escape: u8 = 0,
+    escape: EscapeState = .Idle,
     number: u64 = 0,
     paste: bool = false,
+    report: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
 fn key_byte(mut input: Input, c: u8) -> u8 {
-    if c == 27 { input.escape = 1; input.number = 0; return 0 }
-    if input.escape == 1 {
-        if c == '[' || c == 'O' { input.escape = 2 } else { input.escape = 0 }
+    if c == 27 { input.escape = .Esc; input.number = 0; return 0 }
+    if input.escape == .Esc {
+        if c == '[' || c == 'O' { input.escape = .Sequence } else { input.escape = .Idle }
         return 0
     }
-    if input.escape == 2 {
+    // HostOptions.mouse requests SGR reporting. Buffer only its CSI < prefix
+    // and payload across reads; let terminal decode the actual event.
+    if input.escape == .Sequence && c == '<' && !input.paste {
+        input.report.clear()
+        input.report.push_str("\x1b[<")
+        input.escape = .Mouse
+        return 0
+    }
+    if input.escape == .Mouse {
+        if input.report.len() >= 64 { input.escape = .DiscardMouse; input.report.clear() }
+        else { input.report.push_byte(c) }
+        if c >= 64 { input.escape = .Idle }
+        return 0
+    }
+    if input.escape == .DiscardMouse {
+        if c >= 64 { input.escape = .Idle }
+        return 0
+    }
+    if input.escape == .Sequence {
         if c >= '0' && c <= '9' {
             input.number = std.num.min(1000u64, input.number * 10 + (c - '0').to_u64())
             return 0
         }
         if c < 64 { return 0 }
-        input.escape = 0
+        input.escape = .Idle
         if c == '~' && input.number == 200 { input.paste = true; return 0 }
         if c == '~' && input.number == 201 { input.paste = false; return 0 }
         if input.paste { return 0 }
@@ -87,11 +114,12 @@ fn browse(mut h: terminal.Host, left: Source, right: Source, move a: Pane, move 
     let s = Session { split: !b.path.is_empty() }
     let frame = std.bytes.Bytes.new()
     let input = Input {}
+    let mouse = h.options().mouse
     let dirty = true
     let too_small = false
     while true {
         let changed = false
-        if input.at == input.count && input.escape == 0 && !s.prompt {
+        if input.at == input.count && input.escape == .Idle && !s.prompt {
             changed = pump(mut a, left)?
             if s.split && pump(mut b, right)? { changed = true }
             if changed { dirty = true }
@@ -100,6 +128,11 @@ fn browse(mut h: terminal.Host, left: Source, right: Source, move a: Pane, move 
             let dims = h.size()
             let width = std.num.max(1u64, dims.ws_col.to_u64())
             let height = std.num.max(2u64, dims.ws_row.to_u64())
+            if s.pointer.width != width || s.pointer.height != height {
+                reset_pointer(mut s.pointer)
+                s.pointer.width = width
+                s.pointer.height = height
+            }
             too_small = s.split && (width < 15 || height < 3)
             draw(mut frame, s, mut a, left.fd, mut b, right.fd, width, height)?
             if !h.write(frame) { fail std.os.Errno { code: std.os.EIO } }
@@ -107,18 +140,19 @@ fn browse(mut h: terminal.Host, left: Source, right: Source, move a: Pane, move 
         }
         if input.at == input.count {
             let waiting = !s.prompt && (wants_input(a) || wants_input(b))
-            let deadline = if input.escape != 0 { h.now() + 40000000 }
+            let deadline = if input.escape != .Idle { h.now() + 40000000 }
                 else if waiting { h.now() + if changed { 1000000u64 } else { 40000000u64 } }
                 else { 0u64 }
             let n = h.read(deadline, mut input.bytes.slice_mut(0, 512))
             if n < 0 { return }
             if h.last_read_was_report() { dirty = true; continue }
             if n == 0 {
-                if input.escape == 1 && !input.paste {
+                if input.escape == .Esc && !input.paste {
+                    reset_pointer(mut s.pointer)
                     if !dispatch(mut s, mut a, left.fd, mut b, right.fd, 27)? { return }
                     dirty = true
                 }
-                input.escape = 0
+                input.escape = .Idle
                 continue
             }
             input.at = 0
@@ -126,13 +160,21 @@ fn browse(mut h: terminal.Host, left: Source, right: Source, move a: Pane, move 
         }
         let c = input.bytes.view_of()[input.at]
         input.at += 1
-        let escaped = input.escape != 0
+        let escaped = input.escape != .Idle
+        let reporting = input.escape == .Mouse
         let k = key_byte(mut input, c)
+        if reporting && input.escape == .Idle && mouse && !too_small {
+            let decoder = terminal.decoder()
+            let ev = terminal.next_event(input.report, mut decoder, true)
+            if mouse_event(mut s, mut a, left.fd, mut b, right.fd, ev, h.now())? { dirty = true }
+            continue
+        }
         if k == 0 || (input.paste && (!s.prompt || k < 32 || k == 127)) || (escaped && s.prompt) { continue }
         if too_small {
             if k == 'q' || k == 3 { return }
             continue
         }
+        reset_pointer(mut s.pointer)
         if !dispatch(mut s, mut a, left.fd, mut b, right.fd, k)? { return }
         dirty = !s.prompt || input.at == input.count || input.bytes.view_of()[input.at] == 27
     }
