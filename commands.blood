@@ -80,14 +80,15 @@ fn set_column(mut p: Pane, arg: str) -> str {
 fn jump(mut p: Pane, fd: std.os.Fd, mut other: Pane, other_fd: std.os.Fd, paired: bool, target: str) -> str needs { std.os.Libc } {
     if !p.w.compressed || (paired && !other.w.compressed) { return "Jump requires BGZF and a .tbi or .csi index" }
     try {
-        let dest = match locus(mut p.w, fd, p.path, target)? {
+        let dest = match locus(mut p, fd, target)? {
             .Some(pos) => pos,
-            .None => { return "No matching position or usable index" },
+            .None => { return if p.source_changed { "Source changed; reopen to refresh navigation" } else { "No matching position or usable index" } },
         }
         if paired {
-            if locus(mut other.w, other_fd, other.path, target)? is .Some(pos) {
+            if locus(mut other, other_fd, target)? is .Some(pos) {
                 other.place.top = pos
-            } else { return "Other pane: no match or index; neither pane moved" }
+            } else if other.source_changed { return "Other source changed; reopen to refresh navigation" }
+            else { return "Other pane: no match or index; neither pane moved" }
         }
         p.place.top = dest
         ""
@@ -133,9 +134,14 @@ fn detail_key(mut p: Pane, fd: std.os.Fd, k: u8) needs { std.os.Libc } fails { s
     } else { navigate(mut p, fd, k)? }
 }
 
-fn complete(mut s: Session, path: str) needs { std.os.Libc } {
+fn complete(mut s: Session, mut p: Pane, fd: std.os.Fd) needs { std.os.Libc } {
     let prefix = std.text.from_utf8_lossy(s.input)
-    let found = try { contig_completion(path, prefix)? } catch { std.os.Errno { .. } => .None }
+    let found = try { contig_completion(mut p, fd, prefix)? } catch { std.os.Errno { .. } => .None }
+    if p.source_changed {
+        s.prompt = false
+        s.message = "Source changed; reopen to refresh navigation"
+        return
+    }
     if found is .Some(name) {
         if name.len() <= 1023 && !terminal.has_term_hazard(name) {
             s.input.clear()
@@ -170,7 +176,7 @@ fn dispatch(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: std.
         if k == 27 { s.prompt = false }
         else if k == 13 || k == 10 { enter_command(mut s, mut a, fd, mut b, other) }
         else if k == 9 {
-            if s.active_right { complete(mut s, b.path) } else { complete(mut s, a.path) }
+            if s.active_right { complete(mut s, mut b, other) } else { complete(mut s, mut a, fd) }
         } else if k == 127 || k == 8 {
             let n = s.input.len()
             if n > 0 {

@@ -77,23 +77,26 @@ test "locus follows TBI and CSI bins through gaps, split records and an untermin
         std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move data))?
         let fd = std.os.open(path, std.os.O_RDONLY, 0)?
         defer std.os.close_quiet(move fd)
-        assert locus(mut w, fd, path, "chr10")?.is_none()
+        let p = open_pane(fd, path, move w)?
+        assert locus(mut p, fd, "chr10")?.is_none()
         let extensions: Vec<str> = ["tbi", "csi"]
         for ext in extensions {
-            let raw = bed_index(ext == "csi", second, w.size)
+            let raw = bed_index(ext == "csi", second, p.w.size)
             let compressed = std.bytes.Bytes.new()
             index_member(mut compressed, raw.view_range(0, 23))
             index_member(mut compressed, raw.view_range(23, raw.len()))
             std.sys.Fs.write("$path.$ext", std.bytes.Bytes.into_vec(move compressed))?
-            assert contig_completion(path, "chr")? == .Some("chr10")
-            assert contig_completion(path, "chr2")?.is_none()
-            assert locus(mut w, fd, path, "chr1")?.is_none()
-            assert locus(mut w, fd, path, "chr10")? == .Some(0u64)
-            assert locus(mut w, fd, path, "chr10:2")? == .Some(10u64)
-            assert locus(mut w, fd, path, "chr10:40k")? == .Some(second)
-            assert locus(mut w, fd, path, "chr10:65,537")? == .Some(second)
-            assert locus(mut w, fd, path, "chr10:65538")? == .Some(third)
-            assert locus(mut w, fd, path, "chr10:65542")?.is_none()
+            assert contig_completion(mut p, fd, "chr")? == .Some("chr10")
+            let .Some(cache) = p.index_cache else { assert false; return }
+            assert cache.csi == (ext == "csi")
+            assert contig_completion(mut p, fd, "chr2")?.is_none()
+            assert locus(mut p, fd, "chr1")?.is_none()
+            assert locus(mut p, fd, "chr10")? == .Some(0u64)
+            assert locus(mut p, fd, "chr10:2")? == .Some(10u64)
+            assert locus(mut p, fd, "chr10:40k")? == .Some(second)
+            assert locus(mut p, fd, "chr10:65,537")? == .Some(second)
+            assert locus(mut p, fd, "chr10:65538")? == .Some(third)
+            assert locus(mut p, fd, "chr10:65542")?.is_none()
         }
         // An unrelated damaged member must not be decoded for a later bin.
         let damaged = std.sys.Fs.read(path)?
@@ -103,30 +106,34 @@ test "locus follows TBI and CSI bins through gaps, split records and an untermin
         std.sys.Fs.write("$other.csi", std.sys.Fs.read("$path.csi")?)?
         let other_fd = std.os.open(other, std.os.O_RDONLY, 0)?
         defer std.os.close_quiet(move other_fd)
-        let fresh = bgzf_window(w.size / UNIT)?
-        assert locus(mut fresh, other_fd, other, "chr10:40k")? == .Some(second)
-        assert locus(mut fresh, other_fd, other, "chr10")?.is_none()
+        let fresh = Pane { path: other.clone(), w: bgzf_window(p.w.size / UNIT)?, source_stamp: .Some(std.sys.stat_meta(other_fd.fstat()?)) }
+        assert locus(mut fresh, other_fd, "chr10:40k")? == .Some(second)
+        assert locus(mut fresh, other_fd, "chr10")?.is_none()
         std.sys.Fs.write("$path.csi", std.bytes.of_str("not BGZF"))?
-        assert locus(mut w, fd, path, "chr10")?.is_none()
+        assert locus(mut p, fd, "chr10")?.is_none()
+        assert p.index_cache.is_none()
     }
 }
 
 test "tabix_row respects generic column order, metadata and exact contig and start" {
-    let index = Tabix { name: "chr1", tid: 0, refs: 1, seq: 3, begin: 2, meta: '#', zero_based: false, csi: false, shift: 14, depth: 5 }
-    assert tabix_row("a\t20\tchr1\r", index, 20)
-    assert !tabix_row("#\t20\tchr1", index, 20)
-    assert !tabix_row("a\t19\tchr1", index, 20)
-    assert !tabix_row("a\t20\tchr10", index, 20)
-    assert !tabix_row("a\t18446744073709551616\tchr1", index, 20)
+    let index = Tabix { names_at: 0, names_end: 0, refs: 1, seq: 3, begin: 2, meta: '#', zero_based: false, csi: false, shift: 14, depth: 5 }
+    assert tabix_row("a\t20\tchr1\r", index, "chr1", 20)
+    assert !tabix_row("#\t20\tchr1", index, "chr1", 20)
+    assert !tabix_row("a\t19\tchr1", index, "chr1", 20)
+    assert !tabix_row("a\t20\tchr10", index, "chr1", 20)
+    assert !tabix_row("a\t18446744073709551616\tchr1", index, "chr1", 20)
 }
 
 fn test_tabix_range(raw: [u8]) -> Option<(u64, u64)> {
-    let r = std.bytes.Reader.new(raw)
-    let .Some(index) = tabix_header(mut r, "chr10", false) else { return .None }
-    tabix_range(mut r, index, 65536, 100 * UNIT)
+    let stamp = std.sys.stat_meta(std.sys.stat_of(0x8000, 0))
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(raw)
+    let .Some(cache) = build_index(move data, stamp, starts(raw, "CSI"), 100 * UNIT, "chr10", .Jump(65536), INDEX_CACHE_LIMIT) else { return .None }
+    let .Some(hit) = lookup_cached(cache, "chr10", .Jump(65536), 100 * UNIT) else { return .None }
+    .Some((hit.start, hit.end))
 }
 
-test "tabix_header and tabix_range reject truncated records, huge counts, unsafe shifts and offsets" {
+test "Tabix header and directory reject truncated records, huge counts, unsafe shifts and offsets" {
     let b = bed_index(true, 40 * UNIT, 100 * UNIT)
     assert test_tabix_range(b) == .Some((40 * UNIT, 100 * UNIT))
     let i: u64 = 0

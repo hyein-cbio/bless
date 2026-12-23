@@ -1,0 +1,103 @@
+namespace bless
+
+// Two contigs in file order, pointing at distinct sections of one data file.
+fn paired_index(csi: bool) -> std.bytes.Bytes {
+    let data = std.bytes.Bytes.new()
+    if csi {
+        data.push_str("CSI\x01")
+        data.push_u32_le(14)
+        data.push_u32_le(5)
+        data.push_u32_le(40)
+    } else {
+        data.push_str("TBI\x01")
+        data.push_u32_le(2)
+    }
+    data.push_u32_le(0)
+    data.push_u32_le(1)
+    data.push_u32_le(2)
+    data.push_u32_le(2)
+    data.push_u32_le(35)
+    data.push_u32_le(0)
+    data.push_u32_le(12)
+    data.push_str("chr10\x00chr11\x00")
+    if csi { data.push_u32_le(2) }
+    for i in 0u64..2 {
+        data.push_u32_le(1)
+        data.push_u32_le(4681)
+        if csi { data.push_u64_le(i * 8) }
+        data.push_u32_le(1)
+        data.push_u64_le(i * 8)
+        data.push_u64_le((i + 1) * 8)
+        if !csi {
+            data.push_u32_le(1)
+            data.push_u64_le(i * 8)
+        }
+    }
+    move data
+}
+
+test "resource: index retention charges capacity and falls back without changing results" {
+    let stamp = std.sys.stat_meta(std.sys.stat_of(0x8000, 0))
+    for k in 0u64..2 {
+        let csi = k == 1
+        let .Some(cache) = build_index(paired_index(csi), stamp, csi, UNIT, "chr", .Complete, INDEX_CACHE_LIMIT) else { assert false; return }
+        assert cache.reusable && cache.entries.len() == 2
+        assert index_bytes(cache.data, cache.entries.cap()) <= 16 * 1024 * 1024
+        let .Some(first) = lookup_cached(cache, "chr1", .Complete, UNIT) else { assert false; return }
+        assert first.completion == "chr10"
+        let .Some(warm) = lookup_cached(cache, "chr11", .Jump(0), UNIT) else { assert false; return }
+        assert warm.start == 8 && warm.end == 16
+        let raw = paired_index(csi)
+        raw.reserve(4096)
+        let .Some(single) = build_index(move raw, stamp, csi, UNIT, "chr11", .Jump(0), 1024) else { assert false; return }
+        assert !single.reusable && single.entries.len() == 1
+        let .Some(cold) = lookup_cached(single, "chr11", .Jump(0), UNIT) else { assert false; return }
+        assert cold.start == warm.start && cold.end == warm.end
+        let .Some(prefix) = build_index(paired_index(csi), stamp, csi, UNIT, "chr1", .Complete, 0) else { assert false; return }
+        let .Some(hit) = lookup_cached(prefix, "chr1", .Complete, UNIT) else { assert false; return }
+        assert !prefix.reusable && hit.completion == first.completion
+    }
+}
+
+test "index cache is lazy, pane-local and invalidated on removal, replacement or source changes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer {
+            try { std.r#test.TempDir.close(move dir)? } catch { std.sys.IoError { .. } => { assert false } }
+        }
+        let path = dir.join("test.bgz")?
+        let data = std.bytes.Bytes.new()
+        index_member(mut data, "chr10\t1\nchr11\t2\n")
+        std.sys.Fs.write_atomic(path, data)?
+        let tbi = std.bytes.Bytes.new()
+        index_member(mut tbi, paired_index(false))
+        std.sys.Fs.write_atomic("$path.tbi", tbi)?
+        let fd = input_file(path)?
+        defer std.os.close_quiet(move fd)
+        let a = open_pane(fd, path, bgzf_window(data.len())?)?
+        let b = open_pane(fd, path, bgzf_window(data.len())?)?
+        assert a.index_cache.is_none() && b.index_cache.is_none()
+        assert contig_completion(mut a, fd, "chr1")? == .Some("chr10")
+        assert a.index_cache.is_some() && b.index_cache.is_none()
+        assert locus(mut a, fd, "chr11:2")? == .Some(8u64)
+        assert locus(mut b, fd, "chr10")? == .Some(0u64)
+        std.sys.Fs.remove("$path.tbi")?
+        assert locus(mut a, fd, "chr10")?.is_none() && a.index_cache.is_none()
+        // A replacement with different names must not reuse the previous directory.
+        let raw = paired_index(false)
+        raw.put_u16_le(39, 0x3939)
+        let changed = std.bytes.Bytes.new()
+        index_member(mut changed, raw)
+        std.sys.Fs.write_atomic("$path.tbi", changed)?
+        assert contig_completion(mut b, fd, "chr")? == .Some("chr99")
+        std.sys.Fs.write_atomic("$path.tbi", "broken")?
+        assert contig_completion(mut b, fd, "chr")?.is_none() && b.index_cache.is_none()
+        std.sys.Fs.write_atomic("$path.tbi", tbi)?
+        assert locus(mut a, fd, "chr10")? == .Some(0u64)
+        // Identical bytes at the same path but a different source file identity.
+        std.sys.Fs.write_atomic(path, data)?
+        assert locus(mut a, fd, "chr10")?.is_none()
+        assert a.source_changed && a.index_cache.is_none()
+        assert contig_completion(mut a, fd, "chr")?.is_none()
+    }
+}

@@ -45,13 +45,7 @@ fn tabix_number(s: [u8], commas: bool) -> Option<u64> {
 
 // Bound both decoded bytes and the number of tiny/empty members. Never size an
 // allocation from a count supplied by an index.
-fn read_tabix(path: str) -> Option<std.bytes.Bytes> needs { std.os.Libc } fails { std.os.Errno } {
-    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK
-    let fd = try { std.os.open("$path.csi", flags, 0)? } catch {
-        std.os.Errno { .. } => try { std.os.open("$path.tbi", flags, 0)? } catch { std.os.Errno { .. } => { return .None } }
-    }
-    defer std.os.close_quiet(move fd)
-    let st = fd.fstat()?
+fn read_tabix(fd: std.os.Fd, st: std.sys.CStat) -> Option<std.bytes.Bytes> needs { std.os.Libc } fails { std.os.Errno } {
     if (std.sys.stat_mode(st) & 0xf000) != 0x8000 { return .None }
     let w = try { bgzf_window(std.sys.stat_size(st).to_u64())? } catch { std.os.Errno { .. } => { return .None } }
     let out = std.bytes.Bytes.new()
@@ -72,13 +66,15 @@ fn read_tabix(path: str) -> Option<std.bytes.Bytes> needs { std.os.Libc } fails 
     .Some(move out)
 }
 
+@derive(Copy)
 struct Tabix {
-    name: str, tid: u64, refs: u64,
+    refs: u64, names_at: u64, names_end: u64,
     seq: u64, begin: u64, meta: u8, zero_based: bool,
     csi: bool, shift: u64, depth: u64,
 }
 
-fn tabix_header(mut r: std.bytes.Reader, query: str, prefix: bool) -> Option<Tabix> {
+fn tabix_header(mut r: std.bytes.Reader) -> Option<Tabix> {
+    let total = r.remaining()
     let .Some(magic) = r.u32_le() else { return .None }
     let csi = magic == 0x01495343
     if !csi && magic != 0x01494254 { return .None }
@@ -105,66 +101,40 @@ fn tabix_header(mut r: std.bytes.Reader, query: str, prefix: bool) -> Option<Tab
     let len = conf.load_u32_le(24).to_u64()
     if format != 0 && format != 2 && format != 65536 { return .None }
     if seq == 0 || begin == 0 || seq == begin || meta > 255 || (csi && aux != 28 + len) { return .None }
-    let .Some(names) = r.take(len) else { return .None }
-    let at: u64 = 0
-    let count: u64 = 0
-    let tid = std.u64.MAX
-    let name = ""
-    while at < len {
-        let end = names.find_byte(at, len, 0)
-        if end == len || end == at { return .None }
-        let candidate = names[at..end]
-        if tid == std.u64.MAX && (prefix || candidate.len() == query.len()) && std.bytes.common_prefix_len(candidate, query) == query.len() {
-            if candidate.len() > UNIT { return .None }
-            name = try { std.text.from_utf8_slice(candidate)? } catch { std.Malformed { .. } => { return .None } }
-            if terminal.has_term_hazard(name) { return .None }
-            tid = count
-        }
-        count += 1
-        at = end + 1
-    }
+    let names_at = total - r.remaining()
+    let .Some(_) = r.take(len) else { return .None }
     if csi {
         let .Some(n) = r.u32_le() else { return .None }
         refs = n.to_u64()
     }
-    if count != refs || tid >= refs { return .None }
-    .Some(Tabix { name: move name, tid, refs, seq, begin, meta: meta.to_u8(), zero_based: format == 65536, csi, shift, depth })
+    if refs == 0 || refs > len / 2 { return .None }
+    .Some(Tabix { refs, names_at, names_end: names_at + len, seq, begin, meta: meta.to_u8(), zero_based: format == 65536, csi, shift, depth })
 }
 
-fn contig_completion(path: str, prefix: str) -> Option<str> needs { std.os.Libc } fails { std.os.Errno } {
-    let .Some(data) = read_tabix(path)? else { return .None }
-    let r = std.bytes.Reader.new(data)
-    let .Some(index) = tabix_header(mut r, prefix, true) else { return .None }
-    .Some(move index.name)
-}
-
-// A point query would miss the next record in a gap. Include bins to the
-// right at every level, ignoring the pseudo-bin containing record counts.
-fn tabix_range(mut r: std.bytes.Reader, index: Tabix, target: u64, size: u64) -> Option<(u64, u64)> {
+// Walk one reference. Directory construction validates every span, including
+// the linear table, without allocating a structure for each bin or chunk.
+// A point-only bin lookup would miss the first record after a gap.
+fn reference_range(mut r: std.bytes.Reader, index: Tabix, target: Option<u64>, size: u64) -> Option<(u64, u64)> {
     let span = 1u64 << (index.shift + 3 * index.depth)
-    if target >= span { return .None }
     let bins = ((1u64 << (3 * (index.depth + 1))) - 1) / 7
     let start = size
     let end: u64 = 0
     let lower: u64 = 0
-    let tid: u64 = 0
-    while tid < index.refs {
-        let .Some(n) = r.u32_le() else { return .None }
-        let left = n
-        while left > 0 {
-            left -= 1
-            let .Some(id) = r.u32_le() else { return .None }
-            let bin = id.to_u64()
-            let offset: u64 = 0
-            if index.csi {
-                let .Some(lo) = r.u64_le() else { return .None }
-                offset = lo
-            }
-            let .Some(count) = r.u32_le() else { return .None }
-            let .Some(chunks) = r.take(count.to_u64() * 16) else { return .None }
-            if bin == bins + 1 { continue }
-            if bin >= bins { return .None }
-            if tid != index.tid { continue }
+    let .Some(n) = r.u32_le() else { return .None }
+    for _ in 0u64..n.to_u64() {
+        let .Some(id) = r.u32_le() else { return .None }
+        let bin = id.to_u64()
+        let offset: u64 = 0
+        if index.csi {
+            let .Some(lo) = r.u64_le() else { return .None }
+            offset = lo
+        }
+        let .Some(count) = r.u32_le() else { return .None }
+        let .Some(chunks) = r.take(count.to_u64() * 16) else { return .None }
+        if bin == bins + 1 { continue }
+        if bin >= bins { return .None }
+        if target is .Some(point) {
+            if point >= span { return .None }
             let first: u64 = 0
             let width = span
             let nodes: u64 = 1
@@ -173,34 +143,32 @@ fn tabix_range(mut r: std.bytes.Reader, index: Tabix, target: u64, size: u64) ->
                 width /= 8
                 nodes *= 8
             }
-            let wanted = first + target / width
+            let wanted = first + point / width
             if bin < wanted { continue }
             if bin == wanted { lower = std.num.max(lower, offset) }
-            let pos: u64 = 0
-            while pos < chunks.len() {
-                let a = chunks.load_u64_le(pos)
-                let b = chunks.load_u64_le(pos + 8)
-                if a >= b || b > size { return .None }
-                start = std.num.min(start, a)
-                end = std.num.max(end, b)
-                pos += 16
-            }
         }
-        if !index.csi {
-            let .Some(count) = r.u32_le() else { return .None }
-            let .Some(linear) = r.take(count.to_u64() * 8) else { return .None }
-            let slot = target >> index.shift
-            if tid == index.tid && slot < count.to_u64() { lower = linear.load_u64_le(slot * 8) }
+        let pos: u64 = 0
+        while pos < chunks.len() {
+            let a = chunks.load_u64_le(pos)
+            let b = chunks.load_u64_le(pos + 8)
+            if a >= b || b > size { return .None }
+            start = std.num.min(start, a)
+            end = std.num.max(end, b)
+            pos += 16
         }
-        tid += 1
     }
-    if r.remaining() != 0 && r.remaining() != 8 { return .None }
-    start = std.num.max(start, lower)
-    if start >= end { return .None }
-    .Some((start, end))
+    if !index.csi {
+        let .Some(count) = r.u32_le() else { return .None }
+        let .Some(linear) = r.take(count.to_u64() * 8) else { return .None }
+        if target is .Some(point) {
+            let slot = point >> index.shift
+            if slot < count.to_u64() { lower = linear.load_u64_le(slot * 8) }
+        }
+    }
+    .Some((std.num.max(start, lower), end))
 }
 
-fn tabix_row(line: [u8], index: Tabix, target: u64) -> bool {
+fn tabix_row(line: [u8], index: Tabix, name: str, target: u64) -> bool {
     if line.len() == 0 || line[0] == index.meta { return false }
     let col: u64 = 1
     let at: u64 = 0
@@ -210,7 +178,7 @@ fn tabix_row(line: [u8], index: Tabix, target: u64) -> bool {
         if end == UNIT { return false } // A clipped prefix is not a complete field.
         let cr = end > at && line[end - 1] == 13
         let field = line[at..if cr { end - 1 } else { end }]
-        if col == index.seq && std.bytes.cmp(field, index.name) != .Equal { return false }
+        if col == index.seq && std.bytes.cmp(field, name) != .Equal { return false }
         if col == index.begin {
             let .Some(n) = tabix_number(field, false) else { return false }
             if n < target { return false }
@@ -223,7 +191,7 @@ fn tabix_row(line: [u8], index: Tabix, target: u64) -> bool {
 }
 
 // Limit the data read even for a bogus whole-file chunk or a missing newline.
-fn scan_tabix(mut w: Window, fd: std.os.Fd, index: Tabix, target: u64, start: u64, end: u64) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno } {
+fn scan_tabix(mut w: Window, fd: std.os.Fd, index: Tabix, name: str, target: u64, start: u64, end: u64) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno } {
     let pos = start
     let row = start
     let line = std.bytes.Bytes.new()
@@ -244,26 +212,23 @@ fn scan_tabix(mut w: Window, fd: std.os.Fd, index: Tabix, target: u64, start: u6
             let take = std.num.min(stop - at, UNIT - line.len())
             line.push_bytes(data[at..at + take])
             if stop < limit {
-                if tabix_row(line, index, target) { return .Some(row) }
+                if tabix_row(line, index, name, target) { return .Some(row) }
                 line.clear()
             }
             at = stop + 1
         }
         pos = w.next
     }
-    if pos >= end && tabix_row(line, index, target) { return .Some(row) }
+    if pos >= end && tabix_row(line, index, name, target) { return .Some(row) }
     .None
 }
 
-fn locus(mut w: Window, fd: std.os.Fd, path: str, target: str) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno } {
-    if !w.compressed { return .None }
+fn locus(mut p: Pane, fd: std.os.Fd, target: str) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno } {
+    if !p.w.compressed { return .None }
     let .Some(query) = parse_locus(target) else { return .None }
-    let .Some(data) = read_tabix(path)? else { return .None }
-    let r = std.bytes.Reader.new(data)
-    let .Some(index) = tabix_header(mut r, query.0, false) else { return .None }
-    let .Some(bounds) = tabix_range(mut r, index, query.1 - 1, w.size) else { return .None }
-    let target_start = if index.zero_based { query.1 - 1 } else { query.1 }
-    try { scan_tabix(mut w, fd, index, target_start, bounds.0, bounds.1)? } catch {
+    let .Some(hit) = lookup_index(mut p, fd, query.0, .Jump(query.1 - 1))? else { return .None }
+    let target_start = if hit.spec.zero_based { query.1 - 1 } else { query.1 }
+    try { scan_tabix(mut p.w, fd, hit.spec, query.0, target_start, hit.start, hit.end)? } catch {
         std.os.Errno { code } => {
             if code != std.os.EINVAL { fail std.os.Errno { code } }
             .None

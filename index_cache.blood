@@ -1,0 +1,154 @@
+namespace bless
+
+const INDEX_CACHE_LIMIT: u64 = 16 * 1024 * 1024
+
+// All four offsets are into the same <=64 MiB decoded buffer. No entry
+// borrows storage or owns strings, individual bins or chunk arrays.
+@derive(Copy)
+struct ContigEntry {
+    name_start: u32, name_end: u32,
+    bins_start: u32, bins_end: u32,
+}
+
+struct IndexCache {
+    stamp: std.sys.Stat,
+    csi: bool,
+    spec: Tabix,
+    data: std.bytes.Bytes,
+    entries: Vec<ContigEntry>,
+    reusable: bool,
+}
+
+@derive(Copy)
+enum IndexRequest { Complete, Jump(u64) }
+
+struct IndexHit {
+    spec: Tabix,
+    completion: str = "",
+    start: u64 = 0,
+    end: u64 = 0,
+}
+
+fn index_bytes(data: std.bytes.Bytes, slots: u64) -> u64 {
+    // Charge capacity, including the byte buffer's guard and fixed state.
+    std.mem.size_of<IndexCache>() + data.cap() + 8 + slots * std.mem.size_of<ContigEntry>()
+}
+
+fn matches_contig(name: [u8], query: str, request: IndexRequest) -> bool {
+    ((request is .Complete) || name.len() == query.len()) && std.bytes.common_prefix_len(name, query) == query.len()
+}
+
+fn build_index(move data: std.bytes.Bytes, stamp: std.sys.Stat, csi: bool, size: u64, query: str, request: IndexRequest, budget: u64) -> Option<IndexCache> {
+    let r = std.bytes.Reader.new(data)
+    let .Some(spec) = tabix_header(mut r) else { return .None }
+    if spec.csi != csi { return .None }
+    // Oversized indexes remain usable. Keep just the selected interval for
+    // this operation rather than allocating a directory from an untrusted count.
+    let fits = index_bytes(data, spec.refs) <= budget
+    let entries = Vec.with_capacity<ContigEntry>(if fits { spec.refs } else { 1u64 })
+    let reusable = fits && index_bytes(data, entries.cap()) <= budget
+    let at = spec.names_at
+    let bytes = data.view_of()
+    for _ in 0u64..spec.refs {
+        if at >= spec.names_end { return .None }
+        let end = bytes.find_byte(at, spec.names_end, 0)
+        if end == at || end == spec.names_end { return .None }
+        let start = data.len() - r.remaining()
+        let .Some(_) = reference_range(mut r, spec, .None, size) else { return .None }
+        if reusable || (entries.is_empty() && matches_contig(bytes[at..end], query, request)) {
+            entries.push(ContigEntry { name_start: at.to_u32(), name_end: end.to_u32(),
+                bins_start: start.to_u32(), bins_end: (data.len() - r.remaining()).to_u32() })
+        }
+        at = end + 1
+    }
+    if at != spec.names_end || (r.remaining() != 0 && r.remaining() != 8) { return .None }
+    .Some(IndexCache { stamp, csi, spec, data: move data, entries: move entries, reusable })
+}
+
+// Completions use the first matching name in file order. For a jump the
+// position is zero-based and only the selected contig's bins are visited.
+fn lookup_cached(cache: IndexCache, query: str, request: IndexRequest, size: u64) -> Option<IndexHit> {
+    for entry in cache.entries {
+        let name = cache.data.view_range(entry.name_start.to_u64(), entry.name_end.to_u64())
+        if !matches_contig(name, query, request) { continue }
+        if name.len() > UNIT { return .None }
+        match request {
+            .Complete => {
+                let text = try { std.text.from_utf8_slice(name)? } catch { std.Malformed { .. } => { return .None } }
+                if terminal.has_term_hazard(text) { return .None }
+                return .Some(IndexHit { spec: cache.spec, completion: move text })
+            },
+            .Jump(point) => {
+                if terminal.has_term_hazard(query) { return .None }
+                let r = std.bytes.Reader.new(cache.data.view_range(entry.bins_start.to_u64(), entry.bins_end.to_u64()))
+                let .Some(bounds) = reference_range(mut r, cache.spec, .Some(point), size) else { return .None }
+                if bounds.0 >= bounds.1 { return .None }
+                return .Some(IndexHit { spec: cache.spec, start: bounds.0, end: bounds.1 })
+            },
+        }
+    }
+    .None
+}
+
+fn selected_index(path: str) -> (std.os.Fd, bool) needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK
+    try { (std.os.open("$path.csi", flags, 0)?, true) } catch {
+        std.os.Errno { .. } => (std.os.open("$path.tbi", flags, 0)?, false)
+    }
+}
+
+// Compare both the original descriptor and the current pathname. Reopening
+// just for fstat uses the same identity representation on every host.
+fn source_matches(p: Pane, fd: std.os.Fd) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let .Some(stamp) = p.source_stamp else { return false }
+    if stamp.len != p.w.size / UNIT || std.sys.stat_meta(fd.fstat()?) != stamp { return false }
+    let current = std.os.open(p.path, std.os.O_RDONLY | std.os.O_NONBLOCK, 0)?
+    defer std.os.close_quiet(move current)
+    std.sys.stat_meta(current.fstat()?) == stamp
+}
+
+fn check_source(mut p: Pane, fd: std.os.Fd) -> bool needs { std.os.Libc } {
+    if p.source_changed { return false }
+    let same = try { source_matches(p, fd)? } catch { std.os.Errno { .. } => false }
+    if !same {
+        p.index_cache = .None
+        p.source_changed = true
+    }
+    same
+}
+
+fn lookup_index(mut p: Pane, fd: std.os.Fd, query: str, request: IndexRequest) -> Option<IndexHit> needs { std.os.Libc } fails { std.os.Errno } {
+    if !p.w.compressed || !check_source(mut p, fd) { return .None }
+    let (idx, csi) = try { selected_index(p.path)? } catch {
+        std.os.Errno { .. } => { p.index_cache = .None; return .None }
+    }
+    defer std.os.close_quiet(move idx)
+    errdefer { p.index_cache = .None }
+    let st = idx.fstat()?
+    let stamp = std.sys.stat_meta(st)
+    if p.index_cache is .Some(cache) {
+        if cache.csi == csi && cache.stamp == stamp {
+            return lookup_cached(cache, query, request, p.w.size)
+        }
+    }
+    // Release the old allocation before decoding a replacement. A missing,
+    // corrupt or concurrently replaced index must never resurrect stale data.
+    p.index_cache = .None
+    let .Some(data) = read_tabix(idx, st)? else { return .None }
+    let .Some(cache) = build_index(move data, stamp, csi, p.w.size, query, request, INDEX_CACHE_LIMIT) else { return .None }
+    if !check_source(mut p, fd) || std.sys.stat_meta(idx.fstat()?) != stamp { return .None }
+    let (current, current_csi) = selected_index(p.path)?
+    defer std.os.close_quiet(move current)
+    if current_csi != csi || std.sys.stat_meta(current.fstat()?) != stamp { return .None }
+    let result = lookup_cached(cache, query, request, p.w.size)
+    // A missing file identifier cannot prove identity across opens.
+    if cache.reusable && stamp.file_id().is_some() && std.sys.stat_meta(fd.fstat()?).file_id().is_some() {
+        p.index_cache = .Some(move cache)
+    }
+    move result
+}
+
+fn contig_completion(mut p: Pane, fd: std.os.Fd, prefix: str) -> Option<str> needs { std.os.Libc } fails { std.os.Errno } {
+    let .Some(hit) = lookup_index(mut p, fd, prefix, .Complete)? else { return .None }
+    .Some(move hit.completion)
+}

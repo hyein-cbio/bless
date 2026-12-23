@@ -120,7 +120,24 @@ def indexed(root):
         send(b'w', b'>sync left')
         send(b's', b'>solo')
         send(b':chr10:1000\r', b'left1 ', b'2000009')
-    print('indexed TBI/CSI jumps and metadata passed')
+    # The TBI stays on disk while a preferred CSI appears, breaks, and goes away.
+    path = files[0]
+    with viewer(path) as send:
+        send(b'', b'left0')
+        send(b':chr10:1000\r', b'left1 ')
+        subprocess.run(['tabix', '-C', '-p', 'vcf', path], check=True)
+        send(b':chr10:2M\r', b'2000001')
+        csi = Path(f'{path}.csi')
+        csi.write_bytes(b'corrupt replacement')
+        send(b':chr10:3M\r', b'No matching', b'2000001')
+        csi.unlink()
+        send(b':chr10:3M\r', b'3000001')
+        replacement = root / 'replacement'
+        replacement.write_bytes(path.read_bytes())
+        replacement.replace(path)
+        send(b':chr10:1M\r', b'Source changed', b'3000001')
+        send(b':chr1\t', b'Source changed')
+    print('indexed TBI/CSI jumps, invalidation and metadata passed')
 
 
 if __name__ == '__main__':

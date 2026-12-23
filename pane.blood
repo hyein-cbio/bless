@@ -15,6 +15,9 @@ struct Place {
 struct Pane {
     path: str,
     w: Window,
+    source_stamp: Option<std.sys.Stat> = .None,
+    source_changed: bool = false,
+    index_cache: Option<IndexCache> = .None,
     home: u64 = 0,
     header_at: u64 = 0,
     body: u64 = 0,
@@ -39,7 +42,10 @@ fn starts(data: [u8], prefix: [u8]) -> bool {
 
 fn open_pane(fd: std.os.Fd, path: str, move w: Window) -> Pane needs { std.os.Libc } fails { std.os.Errno } {
     let p = Pane { path: path.clone(), w: move w }
-    if p.w.compressed { p.home = skip_empty(mut p.w, fd, 0)? }
+    if p.w.compressed {
+        p.source_stamp = .Some(std.sys.stat_meta(fd.fstat()?))
+        p.home = skip_empty(mut p.w, fd, 0)?
+    }
     let at = p.home
     let scanned: u64 = 0
     // Don't mistake Markdown headings or shell comments for metadata.
