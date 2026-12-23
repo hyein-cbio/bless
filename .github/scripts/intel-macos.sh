@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Blood 0.0.19 has no Intel macOS host toolchain. Build on Apple Silicon.
+# Link the CI-generated Intel IR, or generate it locally on Apple Silicon.
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 target=x86_64-apple-macosx15.0
 opt=${1:-3}
 case "$opt" in 3|s|z) ;; *) exit 2 ;; esac
-blood build --release --target "$target" --emit ir -o "$tmp/ir"
+if [[ -d intel-ir ]]; then
+  cp -R intel-ir "$tmp/ir"
+else
+  blood build --release --target "$target" --emit ir -o "$tmp/ir"
+fi
 
 # Darwin x86_64 exports both stat layouts. Blood expects the modern one
 # (st_mode at byte 4), but its IR calls the legacy fstat symbol. Use the

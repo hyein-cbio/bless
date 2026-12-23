@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -34,20 +34,62 @@ jobs:
           fi
           echo "number=$version" >> "$GITHUB_OUTPUT"
 
-  build:
+  linux:
     needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            platform: linux-x86_64
-          - runner: macos-26
-            platform: macos-arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.version.outputs.number }}
-      PLATFORM: ${{ matrix.platform }}
+      PLATFORM: linux-x86_64
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install pinned Blood toolchain
+        run: bash .github/scripts/install-blood.sh "$PLATFORM"
+      - name: Test and build native binary
+        shell: bash
+        run: |
+          blood --version
+          blood pkg fetch
+          blood check
+          blood test --release
+          python3 .github/scripts/build.py "$PLATFORM"
+          python3 .github/scripts/package.py "$VERSION" "$PLATFORM" ./bless
+      - name: Verify the selected Linux release binary
+        timeout-minutes: 10
+        run: bash verification/linux.sh
+      - name: Report native release metrics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/metrics.py "$VERSION" "$PLATFORM" ./bless
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-linux-x86_64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+      # Neither Intel macOS nor Windows has a native Blood 0.0.19 toolchain.
+      # Emit target IR on Linux so neither job waits for an Apple Silicon runner.
+      - name: Emit cross-target IR
+        run: |
+          blood build --release --target x86_64-pc-windows-msvc --emit ir -o win-ir
+          blood build --release --target x86_64-apple-macosx15.0 --emit ir -o intel-ir
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-ir
+          path: win-ir/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: intel-ir
+          path: intel-ir/
+          if-no-files-found: error
+
+  apple:
+    needs: version
+    runs-on: macos-26
+    env:
+      VERSION: ${{ needs.version.outputs.number }}
+      PLATFORM: macos-arm64
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -64,45 +106,21 @@ jobs:
           python3 .github/scripts/build.py "$PLATFORM"
           python3 .github/scripts/package.py "$VERSION" "$PLATFORM" ./bless
       - name: Check Apple Silicon architecture and minimum macOS version
-        if: runner.os == 'macOS'
         run: |
           lipo -verify_arch arm64 ./bless
           xcrun vtool -show-build ./bless | grep -E 'minos 15\.0(\.0)?$'
-      - name: Verify the selected Linux release binary
-        if: runner.os == 'Linux'
-        timeout-minutes: 10
-        run: bash verification/linux.sh
       - name: Report native release metrics
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/metrics.py "$VERSION" "$PLATFORM" ./bless
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-${{ matrix.platform }}
+          name: release-macos-arm64
           path: dist/*.tar.gz
-          if-no-files-found: error
-      # Blood 0.0.19 has no Intel Mac or Windows compiler distribution.
-      - name: Cross-build Intel Mac with full LTO for cross-shard relocations
-        if: runner.os == 'macOS'
-        run: python3 .github/scripts/build.py macos-x86_64
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: runner.os == 'macOS'
-        with:
-          name: intel-binary
-          path: bless-intel
-          if-no-files-found: error
-      - name: Emit Windows LLVM IR and bootstrap script
-        if: runner.os == 'Linux'
-        run: blood build --release --target x86_64-pc-windows-msvc --emit ir -o win-ir
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: runner.os == 'Linux'
-        with:
-          name: windows-ir
-          path: win-ir/
           if-no-files-found: error
 
   intel:
-    needs: [version, build]
+    needs: [version, linux]
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -110,10 +128,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          name: intel-binary
+          name: intel-ir
+          path: intel-ir
       - name: Verify on Intel hardware and package
         run: |
-          chmod +x bless-intel
+          python3 .github/scripts/build.py macos-x86_64
           python3 .github/scripts/package.py '${{ needs.version.outputs.number }}' macos-x86_64 ./bless-intel
       - name: Report Intel release metrics
         env:
@@ -126,7 +145,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: [version, build]
+    needs: [version, linux]
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -155,7 +174,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [version, build, intel, windows]
+    needs: [version, linux, apple, intel, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
