@@ -42,7 +42,7 @@ jobs:
         include:
           - runner: ubuntu-24.04
             platform: linux-x86_64
-          - runner: macos-15
+          - runner: macos-26
             platform: macos-arm64
     runs-on: ${{ matrix.runner }}
     env:
@@ -63,6 +63,11 @@ jobs:
           blood test --release
           python3 .github/scripts/build.py "$PLATFORM"
           python3 .github/scripts/package.py "$VERSION" "$PLATFORM" ./bless
+      - name: Check Apple Silicon architecture and minimum macOS version
+        if: runner.os == 'macOS'
+        run: |
+          lipo -verify_arch arm64 ./bless
+          xcrun vtool -show-build ./bless | grep -E 'minos 15\.0(\.0)?$'
       - name: Verify the selected Linux release binary
         if: runner.os == 'Linux'
         timeout-minutes: 10
