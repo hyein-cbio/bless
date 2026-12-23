@@ -1,6 +1,6 @@
 Package {
     name: "bless",
-    version: "0.1.0",
+    version: "0.2.0",
     entry: "bless.main",
     deps: [
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
