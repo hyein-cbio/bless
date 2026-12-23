@@ -3,6 +3,8 @@ name: Release
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  repository_dispatch:
+    types: [retry-verified-release] # Only a failed tag run with verified archives.
   workflow_dispatch: # Build candidates only; never publish a manual run.
     inputs:
       cross_arm64:
@@ -23,6 +25,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       number: ${{ steps.check.outputs.number }}
+      tag: ${{ steps.verified.outputs.tag }}
+      commit: ${{ steps.verified.outputs.commit }}
       run: ${{ steps.verified.outputs.run }}
       digest: ${{ steps.verified.outputs.digest }}
     steps:
@@ -31,18 +35,22 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: verified
-        if: github.event_name == 'push'
+        if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_RUN: ${{ github.event.client_payload.tag_run }}
         run: python3 .github/scripts/verified-run.py
       - name: Check release budget policy
         run: python3 -B tests/release_budget.py
       - id: check
         shell: bash
+        env:
+          TAG: ${{ steps.verified.outputs.tag }}
+          COMMIT: ${{ steps.verified.outputs.commit }}
         run: |
-          version=$(awk -F '"' '/^[[:space:]]*version:/ {print $2}' package.blood)
+          version=$(git show "${COMMIT:-HEAD}:package.blood" | awk -F '"' '/^[[:space:]]*version:/ {print $2}')
           [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF != "refs/tags/v$version" ]]; then
+          if [[ $GITHUB_EVENT_NAME != workflow_dispatch && $TAG != "v$version" ]]; then
             echo "::error::Tag must match package.blood (v$version)"
             exit 1
           fi
@@ -222,7 +230,8 @@ jobs:
 
   publish:
     if: >-
-      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag') ||
+      (github.event_name == 'repository_dispatch' && needs.version.outputs.run != '')) &&
       needs.version.result == 'success' &&
       (needs.version.outputs.run != '' || (needs.linux.result == 'success' &&
       needs.apple.result == 'success' && needs.intel.result == 'success' && needs.windows.result == 'success'))
@@ -235,6 +244,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          ref: ${{ needs.version.outputs.commit }}
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           github-token: ${{ github.token }}
@@ -248,6 +258,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.number }}
           VERIFIED_SHA: ${{ needs.version.outputs.digest }}
+          TAG: ${{ needs.version.outputs.tag }}
         shell: bash
         run: |
           archives=(bless-"$VERSION"-{linux-x86_64,macos-arm64,macos-x86_64}.tar.gz "bless-$VERSION-windows-x86_64.zip")
@@ -255,8 +266,8 @@ jobs:
           if [[ -n "$VERIFIED_SHA" ]]; then
             echo "$VERIFIED_SHA  SHA256SUMS" | sha256sum --check -
           fi
-          notes="../.github/releases/$GITHUB_REF_NAME.md"
+          notes="../.github/releases/$TAG.md"
           flags=(--generate-notes)
           if [[ -f "$notes" ]]; then flags=(--notes-file "$notes"); fi
-          gh release create "$GITHUB_REF_NAME" "${archives[@]}" SHA256SUMS \
+          gh release create "$TAG" "${archives[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" --title "bless $VERSION"
