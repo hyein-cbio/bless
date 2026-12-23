@@ -52,8 +52,17 @@ if __name__ == '__main__':
     parser.add_argument('version')
     parser.add_argument('platform', choices=['macos-arm64', 'macos-x86_64', 'linux-x86_64', 'windows-x86_64'])
     parser.add_argument('binary', type=Path)
+    parser.add_argument('--arm-candidate', action='store_true',
+                        help='cross-built candidate only; test on Apple Silicon before tagging')
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     require_size(binary)
-    check(binary, args.version)
+    if args.arm_candidate:
+        if args.platform != 'macos-arm64':
+            raise SystemExit('Only Apple Silicon candidates may be cross-packaged')
+        subprocess.run(['lipo', binary, '-verify_arch', 'arm64'], check=True)
+        subprocess.run(['codesign', '--verify', binary], check=True)
+        print('Cross-built candidate: ARM64 execution check required before tagging')
+    else:
+        check(binary, args.version)
     package(binary, args.version, args.platform)

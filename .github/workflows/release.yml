@@ -3,10 +3,16 @@ name: Release
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
-  workflow_dispatch: {} # Build and test only; never publish a manual run.
+  workflow_dispatch: # Build candidates only; never publish a manual run.
+    inputs:
+      cross_arm64:
+        type: boolean
+        description: Cross-build on Intel for manual Apple Silicon smoke testing
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}-${{ github.sha }}
@@ -17,10 +23,18 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       number: ${{ steps.check.outputs.number }}
+      run: ${{ steps.verified.outputs.run }}
+      digest: ${{ steps.verified.outputs.digest }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - id: verified
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/verified-run.py
       - name: Check release budget policy
         run: python3 -B tests/release_budget.py
       - id: check
@@ -36,6 +50,7 @@ jobs:
 
   linux:
     needs: version
+    if: needs.version.outputs.run == ''
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.version.outputs.number }}
@@ -84,8 +99,19 @@ jobs:
           path: intel-ir/
           if-no-files-found: error
 
+      - name: Emit ARM64 IR for an offline hardware check
+        if: inputs.cross_arm64
+        run: blood build --release --target aarch64-apple-macosx15.0 --emit ir -o arm-ir
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.cross_arm64
+        with:
+          name: arm-ir
+          path: arm-ir/
+          if-no-files-found: error
+
   apple:
     needs: version
+    if: needs.version.outputs.run == '' && !inputs.cross_arm64
     runs-on: macos-26
     env:
       VERSION: ${{ needs.version.outputs.number }}
@@ -107,7 +133,7 @@ jobs:
           python3 .github/scripts/package.py "$VERSION" "$PLATFORM" ./bless
       - name: Check Apple Silicon architecture and minimum macOS version
         run: |
-          lipo -verify_arch arm64 ./bless
+          lipo ./bless -verify_arch arm64
           xcrun vtool -show-build ./bless | grep -E 'minos 15\.0(\.0)?$'
       - name: Report native release metrics
         env:
@@ -144,6 +170,28 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: inputs.cross_arm64
+        with:
+          name: arm-ir
+          path: arm-ir
+      - name: Cross-build Apple Silicon candidate for manual execution testing
+        if: inputs.cross_arm64
+        env:
+          VERSION: ${{ needs.version.outputs.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/scripts/build.py macos-arm64
+          xcrun vtool -show-build ./bless | grep -E 'minos 15\.0(\.0)?$'
+          python3 .github/scripts/package.py "$VERSION" macos-arm64 ./bless --arm-candidate
+          python3 .github/scripts/metrics.py "$VERSION" macos-arm64 ./bless
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.cross_arm64
+        with:
+          name: release-macos-arm64
+          path: dist/*-macos-arm64.tar.gz
+          if-no-files-found: error
+
   windows:
     needs: [version, linux]
     runs-on: windows-2025
@@ -173,17 +221,24 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.version.result == 'success' &&
+      (needs.version.outputs.run != '' || (needs.linux.result == 'success' &&
+      needs.apple.result == 'success' && needs.intel.result == 'success' && needs.windows.result == 'success'))
     needs: [version, linux, apple, intel, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.version.outputs.run || github.run_id }}
           pattern: release-*
           merge-multiple: true
           path: dist
@@ -192,10 +247,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.number }}
+          VERIFIED_SHA: ${{ needs.version.outputs.digest }}
         shell: bash
         run: |
           archives=(bless-"$VERSION"-{linux-x86_64,macos-arm64,macos-x86_64}.tar.gz "bless-$VERSION-windows-x86_64.zip")
           sha256sum "${archives[@]}" > SHA256SUMS
+          if [[ -n "$VERIFIED_SHA" ]]; then
+            echo "$VERIFIED_SHA  SHA256SUMS" | sha256sum --check -
+          fi
           notes="../.github/releases/$GITHUB_REF_NAME.md"
           flags=(--generate-notes)
           if [[ -f "$notes" ]]; then flags=(--notes-file "$notes"); fi

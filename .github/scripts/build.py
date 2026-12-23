@@ -45,6 +45,14 @@ def compile_variant(platform, opt, lto):
     if platform == 'macos-x86_64':
         subprocess.run(['bash', '.github/scripts/intel-macos.sh', opt], check=True)
         return Path('bless-intel')
+    if platform == 'macos-arm64' and Path('arm-ir').is_dir():
+        command = ['clang', '--target=arm64-apple-macosx15.0', '-mcpu=apple-m1', f'-O{opt}',
+                   '-ffp-contract=off', '-Wno-override-module', '-Wl,-dead_strip',
+                   *sorted(Path('arm-ir').glob('*.ll')), '-o', './bless']
+        if lto:
+            command.append('-flto')
+        subprocess.run(command, check=True)
+        return Path('bless')
     command = ['blood', 'build', '--release', '--opt', opt, '-o', './bless']
     if lto:
         command += ['--lto', 'full']
