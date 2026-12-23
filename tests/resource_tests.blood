@@ -1,0 +1,62 @@
+namespace bless
+
+// Only charge allocations in this test wrapper, not in production code.
+// A cache hit must not allocate another copy of the decoded member.
+@budget(max_heap_allocs: 0)
+priv fn budgeted_hit(mut w: Window, key: u64, reverse: bool) -> bool {
+    reuse_member(mut w, key, reverse)
+}
+
+test "resource: generated access patterns retain a bounded decoded working set" {
+    verify.property(seed: 831, trials: 128) { mut t =>
+        let w = Window { data: std.bytes.Bytes.new(), size: 32 * UNIT, compressed: true }
+        let ok = true
+        for _ in 0u64..96 {
+            let base = t.pick(16) * UNIT
+            let reverse = t.pick(2) == 1
+            let key = if reverse { base + UNIT } else { base }
+            if w.next == 0 || w.base != base {
+                if !budgeted_hit(mut w, key, reverse) {
+                    let n = t.uint_span(0, UNIT)
+                    activate(mut w, CachedBlock { base, next: base + UNIT, data: std.bytes.Bytes.zeroed(n) })
+                }
+            }
+            let live = w.data.len()
+            for member in w.cache.recent { live += member.data.len() }
+            if w.cache.recent.len() > w.cache.limit || w.cache.limit > 8 || live > 9 * 65536 {
+                ok = false
+                break
+            }
+        }
+        ok
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rejects_oversize(block: [u8]) -> bool {
+    try { let _ = decode_member(block)?; false } catch { std.os.Errno { .. } => true }
+}
+
+test "resource: oversized ISIZE never triggers an allocation" {
+    verify.property(seed: 832, trials: 256) { mut t =>
+        let block = hello_member()
+        block.put_u32_le(block.len() - 4, t.uint_span(65537, 4294967295).to_u32())
+        rejects_oversize(block)
+    }
+}
+
+test "resource: input_file denies writes even to a writable fixture" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new()?
+        defer {
+            try { std.r#test.TempDir.close(move dir)? } catch { std.sys.IoError { .. } => { assert false } }
+        }
+        let path = dir.join("source")?
+        std.sys.write_text(path, "source")?
+        let fd = input_file(path)?
+        defer std.os.close_quiet(move fd)
+        let denied = try { let _ = fd.pwrite("x", 0)?; false } catch { std.os.Errno { code } => code == std.os.EBADF }
+        assert denied
+        assert std.sys.Fs.read_text(path)? == "source"
+    }
+}

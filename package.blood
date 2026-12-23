@@ -6,5 +6,6 @@ Package {
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
         Dep { name: "ui.tokens", source: .Blood }
     ],
+    test_deps: [Dep { name: "verify", source: .Blood }],
     ffi: Ffi { symbols: ["isatty", "_isatty"] }
 }
