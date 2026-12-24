@@ -1,0 +1,173 @@
+namespace bless
+
+@derive(Copy, Eq)
+enum Syntax { Plain, Vcf, Bases, Python, R }
+
+fn detect_syntax(path: str) -> Syntax {
+    let name = std.text.ascii_lower_str(path)
+    if name.ends_with(".gz") { name = name[..name.len() - 3].clone() }
+    else if name.ends_with(".bgz") { name = name[..name.len() - 4].clone() }
+    else if name.ends_with(".bgzf") { name = name[..name.len() - 5].clone() }
+    if name.ends_with(".vcf") { return .Vcf }
+    if name.ends_with(".fa") || name.ends_with(".fasta") || name.ends_with(".fna") || name.ends_with(".ffn") || name.ends_with(".frn") { return .Bases }
+    if name.ends_with(".py") || name.ends_with(".pyi") { return .Python }
+    if name.ends_with(".r") { return .R }
+    .Plain
+}
+
+// Apply only to sanitized, width-fitted text. Restore the foreground, not
+// unrelated attributes (e.g. the sticky header's underline).
+priv fn tint(mut out: str, text: str, color: str) {
+    out.push(color)
+    out.push(text)
+    out.push("\x1b[39m")
+}
+
+// A green, C blue, G amber, T/U red. Use bright blue on dark terminals.
+priv fn base_color(b: u8) -> str {
+    match b {
+        'A' => "\x1b[32m",
+        'C' => "\x1b[94m",
+        'G' => "\x1b[38;5;172m",
+        'T' | 'U' => "\x1b[31m",
+        _ => "",
+    }
+}
+
+fn bases(mut out: str, text: str) {
+    let start: u64 = 0
+    let active = ""
+    for i in 0u64..text.len() {
+        let color = base_color(text.byte(i))
+        if color == active { continue }
+        // Change SGR only at ASCII boundaries, never inside a UTF-8 scalar.
+        out.push(text[start..i])
+        if color.is_empty() { out.push("\x1b[39m") } else { out.push(color) }
+        active = move color
+        start = i
+    }
+    out.push(text[start..])
+    if !active.is_empty() { out.push("\x1b[39m") }
+}
+
+// A symbolic or breakend allele can contain arbitrary names. Keep it neutral
+// without suppressing the sequence alleles next to it in a multi-allelic ALT.
+priv fn alleles(mut out: str, text: str) {
+    let start: u64 = 0
+    let symbolic = false
+    for i in 0u64..(text.len() + 1) {
+        if i == text.len() || text.byte(i) == ',' {
+            if symbolic { out.push(text[start..i]) } else { bases(mut out, text[start..i]) }
+            if i < text.len() { out.push(",") }
+            start = i + 1
+            symbolic = false
+        } else if text.byte(i) == '<' || text.byte(i) == '[' || text.byte(i) == ']' {
+            symbolic = true
+        }
+    }
+}
+
+fn vcf_field(mut out: str, column: u64, text: str) {
+    if text.is_empty() || text == "." { out.push(text); return }
+    match column {
+        0 => tint(mut out, text, "\x1b[36m"),
+        1 => tint(mut out, text, "\x1b[33m"),
+        3 | 4 => alleles(mut out, text),
+        6 => tint(mut out, text, if text == "PASS" { "\x1b[32m" } else { "\x1b[31m" }),
+        _ => out.push(text),
+    }
+}
+
+priv fn word_byte(c: u8, syntax: Syntax) -> bool {
+    std.text.is_ascii_alnum(c) || c == '_' || c >= 128 || (syntax is .R && c == '.')
+}
+
+priv fn keyword(word: str, syntax: Syntax) -> bool {
+    if syntax is .R {
+        return match word {
+            "if" | "else" | "repeat" | "while" | "function" | "for" | "in" | "next" | "break" | "return" => true,
+            _ => false,
+        }
+    }
+    match word {
+        "and" | "as" | "assert" | "async" | "await" | "break" | "class" | "continue" |
+        "def" | "del" | "elif" | "else" | "except" | "finally" | "for" | "from" | "global" |
+        "if" | "import" | "in" | "is" | "lambda" | "nonlocal" | "not" | "or" | "pass" |
+        "raise" | "return" | "try" | "while" | "with" | "yield" => true,
+        _ => false,
+    }
+}
+
+priv fn constant_word(word: str, syntax: Syntax) -> bool {
+    if syntax is .Python { return word == "True" || word == "False" || word == "None" }
+    match word {
+        "TRUE" | "FALSE" | "NA" | "NULL" | "Inf" | "NaN" | "NA_real_" | "NA_character_" |
+        "NA_integer_" | "NA_complex_" => true,
+        _ => false,
+    }
+}
+
+priv fn numeric_end(s: str, start: u64, syntax: Syntax) -> u64 {
+    let i = start
+    while i < s.len() && (std.text.is_ascii_digit(s.byte(i)) || s.byte(i) == '_') { i += 1 }
+    if i < s.len() && s.byte(i) == '.' {
+        i += 1
+        while i < s.len() && (std.text.is_ascii_digit(s.byte(i)) || s.byte(i) == '_') { i += 1 }
+    }
+    if i < s.len() && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        let exp = i + 1
+        if exp < s.len() && (s.byte(exp) == '+' || s.byte(exp) == '-') { exp += 1 }
+        if exp < s.len() && std.text.is_ascii_digit(s.byte(exp)) {
+            i = exp + 1
+            while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+        }
+    }
+    if syntax is .R && i < s.len() && s.byte(i) == 'L' { i += 1 }
+    i
+}
+
+// Intentionally row-local: jumping to a byte offset must never require a
+// lexer checkpoint or a scan back to the start of a multiline literal.
+fn code_line(text: str, syntax: Syntax) -> str {
+    let out = ""
+    let i: u64 = 0
+    let plain: u64 = 0
+    while i < text.len() {
+        let start = i
+        let c = text.byte(i)
+        let color = ""
+        if c == '#' {
+            i = text.len()
+            color = "\x1b[90m"
+        } else if c == '"' || c == '\'' || (syntax is .R && c == '`') {
+            i += 1
+            while i < text.len() {
+                let b = text.byte(i)
+                i += 1
+                if b == c { break }
+                if b == '\\' && i < text.len() { i += 1 }
+            }
+            color = "\x1b[32m"
+        } else if std.text.is_ascii_digit(c) || (c == '.' && i + 1 < text.len() && std.text.is_ascii_digit(text.byte(i + 1))) {
+            i = numeric_end(text, i, syntax)
+            color = "\x1b[33m"
+        } else if word_byte(c, syntax) {
+            i += 1
+            while i < text.len() && word_byte(text.byte(i), syntax) { i += 1 }
+            let word = text[start..i]
+            if keyword(word, syntax) { color = "\x1b[35m" }
+            else if constant_word(word, syntax) { color = "\x1b[33m" }
+            else if i < text.len() && text.byte(i) == '(' { color = "\x1b[36m" }
+        } else if syntax is .R && i + 1 < text.len() && ((c == '<' && text.byte(i + 1) == '-') || (c == '|' && text.byte(i + 1) == '>')) {
+            i += 2
+            color = "\x1b[35m"
+        } else { i += 1 }
+        if !color.is_empty() {
+            out.push(text[plain..start])
+            tint(mut out, text[start..i], color)
+            plain = i
+        }
+    }
+    out.push(text[plain..])
+    out
+}

@@ -15,6 +15,7 @@ struct Place {
 
 struct Pane {
     path: str,
+    syntax: Syntax = .Plain,
     w: Window,
     source_stamp: Option<std.sys.Stat> = .None,
     source_changed: bool = false,
@@ -49,7 +50,7 @@ fn starts(data: [u8], prefix: [u8]) -> bool {
 }
 
 fn open_pane(fd: std.os.Fd, path: str, move w: Window) -> Pane needs { std.os.Libc } fails { std.os.Errno } {
-    let p = Pane { path: path.clone(), w: move w }
+    let p = Pane { path: path.clone(), w: move w, syntax: detect_syntax(path) }
     if p.w.compressed {
         p.source_stamp = .Some(std.sys.stat_meta(fd.fstat()?))
         p.home = skip_empty(mut p.w, fd, 0)?
@@ -86,7 +87,7 @@ fn discover_header(mut p: Pane, fd: std.os.Fd) needs { std.os.Libc } fails { std
     p.detect_header = p.streaming && p.w.size <= HEADER_SCAN_LIMIT && (p.header_partial || metadata_only)
     p.place.top = at
     p.columns = field_count(p.header)
-    p.place.table = p.columns > 1
+    p.place.table = p.columns > 1 && !(p.syntax is .Python | .R | .Bases)
     let named = starts(p.header, "#CHROM\t") || p.path.ends_with(".tsv") || p.path.ends_with(".tsv.gz") || p.path.ends_with(".tsv.bgz")
     if p.place.table && named && p.body < p.w.size {
         p.place.sticky = true
@@ -115,8 +116,17 @@ fn cell(mut frame: std.bytes.Bytes, x: u64, row: u64, text: str) {
 }
 
 fn formatted(p: Pane, data: [u8]) -> str {
-    if !p.place.table { return display(data, p.width) }
-    table_row(data, p.width, p.place.frozen, p.place.scroll)
+    if p.place.table {
+        return table_row(data, p.width, p.place.frozen, p.place.scroll, p.syntax)
+    }
+    let text = display(data, p.width)
+    if p.syntax is .Python | .R { return code_line(text, p.syntax) }
+    if p.syntax is .Bases && !starts(data, ">") && !starts(data, ";") {
+        let out = ""
+        bases(mut out, text)
+        return out
+    }
+    text
 }
 
 fn paint(mut p: Pane, fd: std.os.Fd, mut frame: std.bytes.Bytes, x: u64, width: u64, height: u64) needs { std.os.Libc } fails { std.os.Errno } {
@@ -130,7 +140,7 @@ fn paint(mut p: Pane, fd: std.os.Fd, mut frame: std.bytes.Bytes, x: u64, width: 
         let row: u64 = 0
         while row < height && p.detail + row < fields {
             let labels = if p.place.sticky { p.header.view_of() } else { p.header.view_range(0, 0) }
-            cell(mut frame, x, row, inspect_row(labels, p.line, p.detail + row, width))
+            cell(mut frame, x, row, inspect_row(labels, p.line, p.detail + row, width, p.syntax))
             row += 1
         }
         p.columns = fields

@@ -98,7 +98,7 @@ After editing Blood code, run these commands from the repository root:
 ```sh
 blood check
 blood test
-blood lint main.blood stream.blood bgzf.blood index.blood index_cache.blood pane.blood table.blood screen.blood commands.blood mouse.blood tests/*_tests.blood
+blood lint main.blood stream.blood bgzf.blood index.blood index_cache.blood pane.blood table.blood highlight.blood screen.blood commands.blood mouse.blood tests/*_tests.blood
 blood build --release -o ./bls
 ```
 

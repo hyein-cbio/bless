@@ -93,11 +93,15 @@ fn stdin_is_tty() -> bool needs { Tty } {
     if std.os.target() is .Windows { Tty.win_is_tty(0) != 0 } else { Tty.is_tty(0) != 0 }
 }
 
-priv fn interactive(source: Source, path: str, other: Source, second: str, keyboard: i32, mouse: bool) -> u8 needs { std.os.Libc, terminal.HostSys, std.os.ExitCleanup } fails { std.os.Errno, std.compress.gzip.Error } {
+priv fn interactive(source: Source, path: str, other: Source, second: str, keyboard: i32, mouse: bool) -> u8 needs { std.os.Libc, std.sys.Env, terminal.HostSys, std.os.ExitCleanup } fails { std.os.Errno, std.compress.gzip.Error } {
     let left = source_pane(source, path)?
     let right = if second.is_empty() {
         Pane { path: "", w: Window { data: std.bytes.Bytes.new(), size: 0 } }
     } else { source_pane(other, second)? }
+    if std.os.env_bytes("NO_COLOR") is .Some(value) && value.len() > 0 {
+        left.syntax = .Plain
+        right.syntax = .Plain
+    }
     let host = terminal.host_open_fds(keyboard, 1, terminal.HostOptions { mouse, kitty: false, probes: false })
     defer { let _ = terminal.Host.close(move host) }
     if !host.is_tty() {
@@ -119,7 +123,7 @@ struct RunOptions {
 }
 
 fn usage() needs { std.os.Libc } {
-    std.os.write_stderr("Usage: bls [--mouse | --no-mouse] [--] FILE [OTHER] | --help | --version  (plain text, gzip, BGZF)\n       command | bls [-]\n       bls --gzip [FILE|-] > decoded\n       bls --bgzf FILE [VIRTUAL_OFFSET [COUNT]]\n  j/k line   space/b page   g/G start/end   q quit\n  H header  M metadata  i record  t table  h/l columns  F freeze\n  :freeze N  :col NAME  :chr10:3000000  Ctrl-O/I back/forward\n  w switch pane  s toggle sync  Esc cancel\n  --mouse: click headers to freeze, wheel to scroll, double-click a record to inspect\n")
+    std.os.write_stderr("Usage: bls [--mouse | --no-mouse] [--] FILE [OTHER] | --help | --version  (plain text, gzip, BGZF)\n       command | bls [-]\n       bls --gzip [FILE|-] > decoded\n       bls --bgzf FILE [VIRTUAL_OFFSET [COUNT]]\n  j/k line   space/b page   g/G start/end   q quit\n  H header  M metadata  i record  t table  h/l columns  F freeze\n  :freeze N  :col NAME  :chr10:3000000  Ctrl-O/I back/forward\n  :syntax auto|off|vcf|dna|python|r\n  w switch pane  s toggle sync  Esc cancel\n  --mouse: click headers to freeze, wheel to scroll, double-click a record to inspect\n")
 }
 
 // Parse flags once. After --, even names like --help are literal paths.

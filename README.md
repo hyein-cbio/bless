@@ -37,7 +37,7 @@ Install [Blood](https://github.com/anomalyco/blood#get-started), then run these 
 ```sh
 blood check
 blood test
-blood lint main.blood stream.blood bgzf.blood index.blood index_cache.blood pane.blood table.blood screen.blood commands.blood mouse.blood tests/*_tests.blood
+blood lint main.blood stream.blood bgzf.blood index.blood index_cache.blood pane.blood table.blood highlight.blood screen.blood commands.blood mouse.blood tests/*_tests.blood
 blood build --release -o ./bls
 ./bls main.blood
 ```
@@ -72,6 +72,18 @@ For an indexed file, type `:chr10:3000000` and press Enter. The first record **s
 Use the same line and page keys in the inspector and metadata viewer. Esc returns to the original record. Tab-separated rows use fixed 16-cell slots. The first row is pinned automatically for `.tsv`, `.tsv.gz`, `.tsv.bgz` and VCF `#CHROM` headers when data follows. The pager folds leading `##` metadata in VCF and GFF-version files, with an 8 MiB discovery budget. Narrow panes temporarily reduce the number of frozen columns so that at least one column can scroll.
 
 In two-file mode, the marker `>` identifies the active pane. Table settings and detail views affect only that pane. In sync mode, vertical keys move each pane by its own lines or pages; rows are **not** joined by coordinate. A locus jump looks up both files independently. If either lookup fails, neither pane moves. Use `s` to navigate just one file.
+
+### Syntax highlighting (source builds after 0.2.0)
+
+Interactive panes choose colors by filename, ignoring case and a final `.gz`, `.bgz` or `.bgzf` suffix. Set `NO_COLOR=1` to start without syntax colors. Redirected output never includes viewer styling.
+
+| Command | Automatic extensions | What gets highlighted |
+| --- | --- | --- |
+| `:syntax vcf` | .vcf | Table and inspector: chromosome in cyan, position in yellow, REF/ALT bases, PASS in green and failed filters in red. Missing values, symbolic alleles and breakends stay neutral. |
+| `:syntax dna` | .fa, .fasta, .fna, .ffn, .frn | Uppercase A green, C blue, G amber, T/U red. Lowercase, ambiguous bases, FASTA headers and semicolon comments are uncolored. FASTQ is not auto-detected to avoid coloring quality scores. |
+| `:syntax r` / `:syntax python` | .R / .py, .pyi | Keywords, calls, numbers, constants, strings and comments. R also highlights assignment and native pipe operators. |
+
+Use these commands for stdin or an unrecognized extension. `:syntax off` disables colors in the active pane; `:syntax auto` restores filename detection. VCF highlighting uses table mode; code and sequence highlighting use text mode. Coloring works on sanitized, visible text only. It never reads preceding lines to resolve multiline strings, so highlighting is approximate.
 
 ### Mouse controls (opt-in)
 

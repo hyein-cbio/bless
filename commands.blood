@@ -98,6 +98,20 @@ fn jump(mut p: Pane, fd: std.os.Fd, mut other: Pane, other_fd: std.os.Fd, paired
 
 fn command(mut p: Pane, fd: std.os.Fd, mut other: Pane, other_fd: std.os.Fd, paired: bool, text: str) -> str needs { std.os.Libc } {
     if text == "header" { return show_metadata(mut p) }
+    if text.starts_with("syntax ") {
+        p.syntax = match text[7..].trim() {
+            "auto" => detect_syntax(p.path),
+            "off" => .Plain,
+            "vcf" => .Vcf,
+            "dna" => .Bases,
+            "python" => .Python,
+            "r" => .R,
+            _ => { return "Usage: :syntax auto|off|vcf|dna|python|r" },
+        }
+        if p.syntax is .Python | .R | .Bases { p.place.table = false }
+        if p.syntax is .Vcf { p.place.table = true }
+        return ""
+    }
     if text.starts_with("freeze ") {
         if decimal(text[7..].trim()) is .Some(n) { return set_freeze(mut p, n) }
         return "Usage: :freeze N"

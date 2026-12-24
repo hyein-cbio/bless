@@ -2,9 +2,11 @@
 import argparse
 import errno
 import fcntl
+import gzip
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -12,6 +14,7 @@ import tempfile
 import termios
 import time
 from contextlib import contextmanager
+from unittest.mock import patch
 
 BLESS = Path(__file__).resolve().parents[2] / 'bls'
 
@@ -108,6 +111,41 @@ def tables(root):
     print('table, inspector, split navigation and history passed')
 
 
+def highlighting(root):
+    fasta = root / 'seq.fa.gz'
+    fasta.write_bytes(gzip.compress(b'>CAT description\nACGTacgtN\n'))
+    script = root / 'demo.R'
+    script.write_bytes(b'x <- 1e-3 # note\nprint("\x1b[2J")\n')
+    with patch.dict(os.environ, NO_COLOR=''):
+        with viewer(fasta, script) as send:
+            send(b'', b'>CAT description', b'\x1b[32mA', b'\x1b[39macgtN', b'\x1b[35m<-', b'\x1b[33m1e-3', b'\x1b[90m# note')
+            send(b':syntax off\r', b'ACGTacgtN', b'\x1b[35m<-', absent=[b'\x1b[32mA'])
+            send(b':syntax auto\r', b'\x1b[32mA')
+        with viewer(script) as send:
+            colored = send(b'', b'\x1b[35m<-')
+            assert send.wire.count(b'\x1b[2J') == 1  # only the pager can clear the screen
+            plain = send(b':syntax off\r', b'x <- 1e-3 # note', absent=[b'\x1b[39m'])
+            assert re.sub(rb'\x1b\[(?:3[0-9]|90)m', b'', colored) == plain
+        plain_file = root / 'script.txt'
+        plain_file.write_text('def f(): return None\n')
+        with viewer(plain_file) as send:
+            send(b'', b'def f(): return None', absent=[b'\x1b[39m'])
+            send(b':syntax python\r', b'\x1b[35mdef', b'\x1b[33mNone')
+        vcf = root / 'colors.vcf'
+        vcf.write_text('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
+                       'chr1\t123\t.\tA\tT\t.\tLowQual\tAC=1\n')
+        with viewer(vcf) as send:
+            send(b'', b'\x1b[36mchr1', b'\x1b[33m123', b'\x1b[32mA', b'\x1b[31mT', b'\x1b[31mLowQual', b'AC=1')
+            send(b'i', b'REF: \x1b[32mA', b'ALT: \x1b[31mT')
+            send(b'i', b'#CHROM', b'\x1b[36mchr1')
+    with patch.dict(os.environ, NO_COLOR='1'):
+        with viewer(script) as send:
+            send(b'', b'x <- 1e-3 # note', absent=[b'\x1b[39m'])
+    for path in (fasta, script):
+        assert subprocess.check_output([BLESS, path]) == path.read_bytes()
+    print('syntax colors, split panes, sanitization, NO_COLOR and redirection passed')
+
+
 def indexed(root):
     files = []
     for label, delta, flags in [('left', 1, []), ('right', 9, ['-C'])]:
@@ -159,5 +197,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as d:
         tables(Path(d))
+        highlighting(Path(d))
         if args.indexed:
             indexed(Path(d))

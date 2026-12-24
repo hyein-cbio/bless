@@ -50,7 +50,8 @@ fn display_field(data: [u8], width: u64) -> str {
     display(data[..data.find_byte(0, data.len(), 10)], width)
 }
 
-fn table_row(data: [u8], width: u64, frozen: u64, scroll: u64) -> str {
+fn table_row(data: [u8], width: u64, frozen: u64, scroll: u64, syntax: Syntax) -> str {
+    let vcf = syntax is .Vcf && !starts(data, "#")
     let pinned = std.num.min(frozen, max_frozen(width))
     let row = ""
     let start: u64 = 0
@@ -66,7 +67,10 @@ fn table_row(data: [u8], width: u64, frozen: u64, scroll: u64) -> str {
         let end = field_preview_end(data, start, cells)
         let text = display_field(data[start..end], cells)
         row.push(" ".repeat(padding))
-        row.push(text)
+        if vcf {
+            let field = if column < pinned { column } else { column + scroll }
+            vcf_field(mut row, field, text)
+        } else { row.push(text) }
         if left <= COLUMN_CELLS { break }
         let .Some(next) = field_start(data, end, 1) else { break }
         start = next
@@ -77,7 +81,7 @@ fn table_row(data: [u8], width: u64, frozen: u64, scroll: u64) -> str {
     row
 }
 
-fn inspect_row(header: [u8], data: [u8], field: u64, width: u64) -> str {
+fn inspect_row(header: [u8], data: [u8], field: u64, width: u64, syntax: Syntax) -> str {
     if width == 0 { return "" }
     let .Some(start) = field_start(data, 0, field) else { return "" }
     let prefix = ""
@@ -90,6 +94,8 @@ fn inspect_row(header: [u8], data: [u8], field: u64, width: u64) -> str {
         prefix.push(": ")
     }
     let left = width - ui.tokens.str_width_with(prefix, .Unicode)
-    prefix.push(display_field(data[start..field_preview_end(data, start, left)], left))
+    let value = display_field(data[start..field_preview_end(data, start, left)], left)
+    if syntax is .Vcf && !starts(data, "#") { vcf_field(mut prefix, field, value) }
+    else { prefix.push(value) }
     prefix
 }

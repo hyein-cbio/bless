@@ -1,0 +1,41 @@
+namespace bless
+
+test "syntax detection uses the extension inside compression suffixes" {
+    assert detect_syntax("sample.VCF.bgz") is .Vcf
+    assert detect_syntax("seq.fna.gz") is .Bases
+    assert detect_syntax("script.R") is .R
+    assert detect_syntax("script.py.bgzf") is .Python
+    assert detect_syntax("script.py.txt") is .Plain
+    assert detect_syntax("reads.fastq") is .Plain
+    assert detect_syntax("-") is .Plain
+}
+
+test "bases coalesce adjacent colors and never color lowercase or ambiguous bases" {
+    let out = ""
+    bases(mut out, "AAAacgtuN한글CGTU…")
+    assert out == "\x1b[32mAAA\x1b[39macgtuN한글\x1b[94mC\x1b[38;5;172mG\x1b[31mTU\x1b[39m…"
+    let masked = ""
+    bases(mut masked, "acgtnuRY-.N")
+    assert masked == "acgtnuRY-.N"
+}
+
+test "VCF uses absolute field positions after horizontal scroll and freeze" {
+    let record = "chrX\t123\tA\tC\tG,<CAT>,a\t42\tPASS\tAC=1"
+    assert table_row(record, 32, 1, 2, .Vcf) == "\x1b[36mchrX\x1b[39m            \x1b[94mC\x1b[39m"
+    assert table_row(record, 16, 0, 2, .Vcf) == "A"
+    assert table_row(record, 16, 0, 4, .Vcf) == "\x1b[38;5;172mG\x1b[39m,<CAT>,a"
+    assert table_row(record, 16, 0, 7, .Vcf) == "AC=1"
+    assert table_row("#CHROM\tPOS", 32, 0, 0, .Vcf) == "#CHROM          POS"
+    assert inspect_row("", record, 6, 40, .Vcf) == "#7: \x1b[32mPASS\x1b[39m"
+    let alt = ""
+    vcf_field(mut alt, 4, "A[chrA:123[")
+    assert alt == "A[chrA:123["
+}
+
+test "code recognizes complete words and keeps escaped quotes and comments separate" {
+    assert code_line("if_else = None", .Python) == "if_else = \x1b[33mNone\x1b[39m"
+    assert code_line("print('한\\'글 #') # x", .Python) == "\x1b[36mprint\x1b[39m(\x1b[32m'한\\'글 #'\x1b[39m) \x1b[90m# x\x1b[39m"
+    assert code_line("x.y <- 2.5e-3", .R) == "x.y \x1b[35m<-\x1b[39m \x1b[33m2.5e-3\x1b[39m"
+    assert code_line("def TRUE NA", .R) == "def \x1b[33mTRUE\x1b[39m \x1b[33mNA\x1b[39m"
+    assert code_line("def TRUE NA", .Python) == "\x1b[35mdef\x1b[39m TRUE NA"
+}
