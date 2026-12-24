@@ -4,31 +4,28 @@ A terminal pager for plain text, gzip, BGZF and piped input, written in Blood. O
 
 The project is **bless**; the executable is **`bls`** (`bls.exe` on Windows). This avoids a collision with macOS `/usr/sbin/bless`. `./bls --version` still reports the project name.
 
-## Get bless 0.2.0
+## Get bless 0.2.1
 
-The published 0.2.0 archives predate the rename. Rename the extracted executable as shown below to follow the examples.
-
-Download one archive and `SHA256SUMS` from the [0.2.0 release](https://github.com/hyein-cbio/bless/releases/tag/v0.2.0). Each archive includes the pager, README and MIT license. No Blood installation is required to run the binary.
+Download one archive and `SHA256SUMS` from the [0.2.1 release](https://github.com/hyein-cbio/bless/releases/tag/v0.2.1). Each archive includes the pager, README and MIT license. No Blood installation is required to run the binary.
 
 | Platform | Archive |
 | --- | --- |
-| macOS 15+ Apple Silicon | `bless-0.2.0-macos-arm64.tar.gz` |
-| macOS 15+ Intel | `bless-0.2.0-macos-x86_64.tar.gz` |
-| Linux x64 | `bless-0.2.0-linux-x86_64.tar.gz` |
-| Windows x64 (experimental) | `bless-0.2.0-windows-x86_64.zip` |
+| macOS 15+ Apple Silicon | `bless-0.2.1-macos-arm64.tar.gz` |
+| macOS 15+ Intel | `bless-0.2.1-macos-x86_64.tar.gz` |
+| Linux x64 | `bless-0.2.1-linux-x86_64.tar.gz` |
+| Windows x64 (experimental) | `bless-0.2.1-windows-x86_64.zip` |
 
 The x86-64 builds target x86-64-v3 CPUs. The macOS binaries are not notarized. For macOS or Linux, replace the archive name below with the one you downloaded:
 
 ```sh
-archive=bless-0.2.0-macos-arm64.tar.gz
+archive=bless-0.2.1-macos-arm64.tar.gz
 grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - && tar -xzf "$archive"
 cd "${archive%.tar.gz}"
-mv ./bless ./bls
 ./bls --version
 ./bls README.md
 ```
 
-On Windows, compare the output of `Get-FileHash .\bless-0.2.0-windows-x86_64.zip -Algorithm SHA256` with the matching line in `SHA256SUMS` before extracting. Inside the extracted directory, run `Rename-Item .\bless.exe bls.exe`, then `.\bls.exe --version`.
+On Windows, compare the output of `Get-FileHash .\bless-0.2.1-windows-x86_64.zip -Algorithm SHA256` with the matching line in `SHA256SUMS` before extracting. Inside the extracted directory, run `.\bls.exe --version`.
 
 ## Build from source
 
@@ -73,13 +70,13 @@ Use the same line and page keys in the inspector and metadata viewer. Esc return
 
 In two-file mode, the marker `>` identifies the active pane. Table settings and detail views affect only that pane. In sync mode, vertical keys move each pane by its own lines or pages; rows are **not** joined by coordinate. A locus jump looks up both files independently. If either lookup fails, neither pane moves. Use `s` to navigate just one file.
 
-### Korean Dubeolsik shortcuts (source builds after 0.2.0)
+### Korean Dubeolsik shortcuts
 
 Keep the Korean keyboard active while browsing. For example, press `ㄹ` / `ㅠ` for page forward/back, `ㅓ` / `ㅏ` for line down/up, `ㅎ` for the beginning, or `ㅂ` to quit. In the `:` prompt, Korean stays text, including column names. Bracketed paste does not run shortcuts.
 
 The Blood terminal decoder negotiates Kitty keyboard reporting without waiting before the first page. If the terminal reports key position and Shift, Shift+`ㅎ` works as `G` and Shift+`ㄹ` as `F`. Otherwise only committed single-key jamo can be mapped. A terminal or IME may delay input, discard Shift information or compose syllables before the pager receives anything. The pager does not split syllables into commands.
 
-### Syntax highlighting (source builds after 0.2.0)
+### Syntax highlighting
 
 Interactive panes choose colors by filename, ignoring case and a final `.gz`, `.bgz` or `.bgzf` suffix. Set `NO_COLOR=1` to start without syntax colors. Redirected output never includes viewer styling.
 
