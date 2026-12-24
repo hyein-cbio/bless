@@ -1,0 +1,71 @@
+namespace bless
+
+// Kitty: disambiguate (1), alternate keys (4), all keys (8), associated
+// text (16). Without the last two printable keys can lose their location.
+const KEYBOARD_FLAGS: u8 = 1 | 4 | 8 | 16
+
+// Plain UTF-8 has no key position. Accept single-key Dubeolsik jamo only,
+// not composed syllables or compound jamo that could run multiple commands.
+fn dubeolsik(code: u32) -> u8 {
+    // Each pair is a compatibility jamo (U+31xx) and the corresponding
+    // leading consonant or vowel (U+11xx), in keyboard row order.
+    match code {
+        // ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ
+        0x3142 | 0x1107 => 'q', 0x3148 | 0x110c => 'w', 0x3137 | 0x1103 => 'e',
+        0x3131 | 0x1100 => 'r', 0x3145 | 0x1109 => 't', 0x315b | 0x116d => 'y',
+        0x3155 | 0x1167 => 'u', 0x3151 | 0x1163 => 'i', 0x3150 | 0x1162 => 'o',
+        0x3154 | 0x1166 => 'p',
+        // ㅁㄴㅇㄹㅎㅗㅓㅏㅣ
+        0x3141 | 0x1106 => 'a', 0x3134 | 0x1102 => 's', 0x3147 | 0x110b => 'd',
+        0x3139 | 0x1105 => 'f', 0x314e | 0x1112 => 'g', 0x3157 | 0x1169 => 'h',
+        0x3153 | 0x1165 => 'j', 0x314f | 0x1161 => 'k', 0x3163 | 0x1175 => 'l',
+        // ㅋㅌㅊㅍㅠㅜㅡ
+        0x314b | 0x110f => 'z', 0x314c | 0x1110 => 'x', 0x314a | 0x110e => 'c',
+        0x314d | 0x1111 => 'v', 0x3160 | 0x1172 => 'b', 0x315c | 0x116e => 'n',
+        0x3161 | 0x1173 => 'm',
+        // Shift changes the actual jamo only for ㅃㅉㄸㄲㅆㅒㅖ.
+        0x3143 | 0x1108 => 'Q', 0x3149 | 0x110d => 'W', 0x3138 | 0x1104 => 'E',
+        0x3132 | 0x1101 => 'R', 0x3146 | 0x110a => 'T', 0x3152 | 0x1164 => 'O',
+        0x3156 | 0x1168 => 'P',
+        _ => 0,
+    }
+}
+
+// Keep typed text in the prompt. In navigation, prefer the reported US
+// position for Korean keys without remapping other alphabetic layouts.
+fn pager_key(ev: terminal.Event, prompt: bool) -> u32 {
+    let .Key { code, mods, kind, key, us_key } = ev else { return 0 }
+    if kind == terminal.KEY_RELEASE { return 0 }
+    if mods == terminal.MOD_CTRL {
+        if ev.at_us_key('c') || key == 'c' { return 3 }
+        if ev.at_us_key('i') || key == 'i' { return 9 }
+        if ev.at_us_key('o') || key == 'o' { return 15 }
+        return 0
+    }
+    if mods != 0 && mods != terminal.MOD_SHIFT { return 0 }
+    if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || code == terminal.KEY_TAB || code == terminal.KEY_BACKSPACE { return code }
+    if code < 32 { return 0 }
+    // Kitty reserves this private-use range for non-text keys.
+    if code >= 0xe000 && code <= 0xf8ff {
+        if prompt { return 0 }
+        if code == terminal.KEY_UP { return 'k' }
+        if code == terminal.KEY_DOWN { return 'j' }
+        if code == terminal.KEY_LEFT { return 'h' }
+        if code == terminal.KEY_RIGHT { return 'l' }
+        if code == terminal.KEY_HOME { return 'g' }
+        if code == terminal.KEY_END { return 'G' }
+        if code == terminal.KEY_PAGE_UP { return 'b' }
+        if code == terminal.KEY_PAGE_DOWN { return ' ' }
+        return 0
+    }
+    if prompt { return code }
+    let letter = code
+    if code > 127 {
+        let jamo = (code >= 0x3131 && code <= 0x3163) || (code >= 0x1100 && code <= 0x1175)
+        if !jamo { return 0 }
+        if us_key is .Some(base) && base >= 'a' && base <= 'z' { letter = base }
+        else { letter = dubeolsik(code).to_u32() }
+    }
+    if mods == terminal.MOD_SHIFT && letter >= 'a' && letter <= 'z' { return letter - 32 }
+    letter
+}

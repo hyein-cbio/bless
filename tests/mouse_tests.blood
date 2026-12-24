@@ -1,27 +1,21 @@
 namespace bless
 
 test "SGR clicks survive fragmented reads and the next key is independent" {
-    let input = Input {}
-    let first: [u8] = "\x1b[<0;2"
-    let last: [u8] = "0;1M"
-    for c in first { assert key_byte(mut input, c) == 0 }
-    assert input.escape != .Idle
-    for c in last { assert key_byte(mut input, c) == 0 }
-    assert input.escape == .Idle
-    let decoder = terminal.decoder()
-    let event = terminal.next_event(input.report, mut decoder, true)
+    let stream = terminal.input_stream()
+    assert terminal.decode(mut stream, "\x1b[<0;2", 1) is .None
+    let data = "\x1b[<0;20;1Mq"
+    let event = terminal.decode(mut stream, data, 2)
     assert event is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 19, row: 0, .. }
-    assert key_byte(mut input, 'q') == 'q'
+    assert pager_key(terminal.decode(mut stream, data, 3), false) == 'q'
 }
 
-test "SGR input is bounded and a malformed report cannot trigger a key" {
-    let input = Input {}
-    let start: [u8] = "\x1b[<"
-    for c in start { assert key_byte(mut input, c) == 0 }
-    for _ in 0u64..1000 { assert key_byte(mut input, '9') == 0 }
-    assert key_byte(mut input, 'M') == 0
-    assert input.report.is_empty()
-    assert key_byte(mut input, 'j') == 'j'
+test "oversized SGR reports cannot trigger keys" {
+    let stream = terminal.input_stream()
+    let digits = "9".repeat(1000)
+    let data = "\x1b[<${digits}Mj"
+    let ev = terminal.decode(mut stream, data, 1)
+    assert ev is .Unknown { .. }
+    assert pager_key(terminal.decode(mut stream, data, 2), false) == 'j'
 }
 
 test "header hit testing respects actual columns and the pinned edge" {

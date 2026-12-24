@@ -1,0 +1,43 @@
+namespace bless
+
+fn decoded_shortcut(wire: [u8], prompt: bool) -> u32 {
+    let decoder = terminal.decoder()
+    pager_key(terminal.next_event(wire, mut decoder, true), prompt)
+}
+
+test "plain Dubeolsik jamo follow QWERTY rows without expanding syllables" {
+    let letters = "ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔㅁㄴㅇㄹㅎㅗㅓㅏㅣㅋㅌㅊㅍㅠㅜㅡㅃㅉㄸㄲㅆㅒㅖ"
+    let keys = "qwertyuiopasdfghjklzxcvbnmQWERTOP"
+    let stream = terminal.input_stream()
+    for i in 0u64..keys.len() {
+        let ev = terminal.decode(mut stream, letters, 1)
+        assert pager_key(ev, false) == keys.byte(i).to_u32()
+        assert pager_key(ev, true) == letters.scalar_at(i * 3)
+    }
+    assert decoded_shortcut("러", false) == 0
+    assert decoded_shortcut("ㄳ", false) == 0
+    assert decoded_shortcut("ᄅ", false) == 'f'
+    assert decoded_shortcut("ᅥ", false) == 'j'
+    assert decoded_shortcut("ㄹ", true) == 0x3139
+}
+
+test "Blood decodes split UTF-8 and distinguishes Kitty location, text and Shift" {
+    let stream = terminal.input_stream()
+    let jamo: [u8] = "ㄹ"
+    assert terminal.decode(mut stream, jamo[..1], 1) is .None
+    assert terminal.decode(mut stream, jamo[..2], 2) is .None
+    assert pager_key(terminal.decode(mut stream, jamo, 3), false) == 'f'
+    assert decoded_shortcut("\x1b[12601::102;2;12601u", false) == 'F'
+    assert decoded_shortcut("\x1b[12622::103;2;12622u", false) == 'G'
+    // Deliberately disagree with the fallback to verify position wins.
+    assert decoded_shortcut("\x1b[12601::106;1;12601u", false) == 'j'
+    assert decoded_shortcut("\x1b[12601::106;1;12601u", true) == 0x3139
+    assert decoded_shortcut("\x1b[12601::102;1:3u", false) == 0
+    assert decoded_shortcut("\x1b[12601::102;3u", false) == 0
+    assert decoded_shortcut("\x1b[103;2u", false) == 'G'
+    assert decoded_shortcut("\x1b[111;5u", false) == 15
+    assert decoded_shortcut("\x1b[99;5u", false) == 3
+    assert decoded_shortcut("\x1b[A", true) == 0
+    assert decoded_shortcut("\x1b[5~", false) == 'b'
+    assert decoded_shortcut("\x1b[6~", false) == ' '
+}

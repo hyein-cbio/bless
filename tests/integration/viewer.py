@@ -20,7 +20,7 @@ BLESS = Path(__file__).resolve().parents[2] / 'bls'
 
 
 @contextmanager
-def viewer(*files, stdin_fd=None, binary=BLESS, rows=8, columns=120):
+def viewer(*files, stdin_fd=None, binary=BLESS, rows=8, columns=120, quit_key=b'q'):
     pid, fd = pty.fork()
     if pid == 0:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
@@ -53,7 +53,7 @@ def viewer(*files, stdin_fd=None, binary=BLESS, rows=8, columns=120):
     send.resize = resize
     try:
         yield send
-        os.write(fd, b'q')
+        os.write(fd, quit_key)
         for _ in range(200):
             child, status = os.waitpid(pid, os.WNOHANG)
             if child:
@@ -109,6 +109,37 @@ def tables(root):
         both = send(b'j', b'id00', b'id01')
         assert both.count(b'id00') == 1
     print('table, inspector, split navigation and history passed')
+
+
+def keyboard(root):
+    path = root / 'keys.txt'
+    path.write_text(''.join(f'line-{i:02d}\n' for i in range(40)))
+    with viewer(path, quit_key='ㅂ'.encode()) as send:
+        send(b'', b'line-00')
+        assert b'\x1b[?u' in send.wire and b'\x1b[>29u' not in send.wire
+        page = send('ㄹ'.encode(), b'line-07', absent=[b'line-00'])
+        send('ㅠ'.encode(), b'line-00')
+        assert send(b'f', b'line-07') == page
+        send('ㅎ'.encode(), b'line-00')
+        send('ㅓ'.encode(), b'line-01', absent=[b'line-00'])
+        send('ㅏ'.encode(), b'line-00')
+        # Neither a composed syllable nor bracketed paste can run shortcuts.
+        send('러\x1b[200~ㅂㄹq\x1b[201~j'.encode(), b'line-01', absent=[b'line-00'])
+        send(':col ㄹㅂ한글'.encode(), ':col ㄹㅂ한글'.encode())
+        send(b'\x1b', b'q quit')
+    assert b'\x1b[<u' not in send.wire
+
+    # Simulate a Kitty-capable terminal, including the flags acknowledgement.
+    with viewer(path, quit_key=b'\x1b[113;1;12610u') as send:
+        send(b'', b'line-00')
+        send(b'\x1b[?0u\x1b[?1;2c\x1b[?29u\x1b[12622::103;2;12622u', b'line-39')
+        send(b'\x1b[103;1;12622u', b'line-00')
+        send(b'\x1b[102;1;12601u', b'line-07', absent=[b'line-00'])
+        send(b'\x1b[59:58;2;58u\x1b[113;1;12610u', ':ㅂ'.encode())
+        send(b'\x1b[200~' + 'ㄹ한글'.encode() + b'\x1b[201~', ':ㅂㄹ한글'.encode())
+        send(b'\x1b[27u', b'q quit')
+    assert send.wire.count(b'\x1b[>29u') == send.wire.count(b'\x1b[<u') == 1
+    print('Dubeolsik, Kitty negotiation, prompt text, paste and keyboard restoration passed')
 
 
 def highlighting(root):
@@ -197,6 +228,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as d:
         tables(Path(d))
+        keyboard(Path(d))
         highlighting(Path(d))
         if args.indexed:
             indexed(Path(d))

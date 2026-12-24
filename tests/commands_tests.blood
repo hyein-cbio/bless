@@ -44,14 +44,12 @@ test "history is bounded and invalid columns leave the viewport alone" {
 }
 
 test "key decoder recognizes split arrows and bracketed paste boundaries" {
-    let input = Input {}
-    assert key_byte(mut input, 27) == 0
-    assert key_byte(mut input, '[') == 0
-    assert key_byte(mut input, 'C') == 'l'
-    let start: [u8] = "\x1b[200~"
-    for c in start { assert key_byte(mut input, c) == 0 }
-    assert input.paste
-    let finish: [u8] = "\x1b[201~"
-    for c in finish { assert key_byte(mut input, c) == 0 }
-    assert !input.paste
+    let stream = terminal.input_stream()
+    assert terminal.decode(mut stream, "\x1b[", 1) is .None
+    assert pager_key(terminal.decode(mut stream, "\x1b[C", 2), false) == 'l'
+    let data = "\x1b[C\x1b[200~qㅂ\x1b[201~"
+    assert terminal.decode(mut stream, data, 3) is .Paste { .. }
+    let prompt = std.bytes.Bytes.new()
+    paste_prompt(mut prompt, "qㅂ\n\x03")
+    assert prompt.to_str()? == "qㅂ"
 }

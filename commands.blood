@@ -1,5 +1,7 @@
 namespace bless
 
+const PROMPT_LIMIT: u64 = 1024
+
 struct Location {
     left: Place,
     right: Place,
@@ -158,7 +160,7 @@ fn complete(mut s: Session, mut p: Pane, fd: std.os.Fd) needs { std.os.Libc } {
         return
     }
     if found is .Some(name) {
-        if name.len() <= 1023 && !terminal.has_term_hazard(name) {
+        if name.len() < PROMPT_LIMIT && !terminal.has_term_hazard(name) {
             s.input.clear()
             s.input.push_str(name)
             s.input.push_byte(':')
@@ -202,7 +204,7 @@ fn dispatch(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: std.
                 while n > 0 && (s.input.view_of()[n] & 0xc0) == 0x80 { n -= 1 }
                 s.input.truncate(n)
             }
-        } else if k >= 32 && s.input.len() < 1024 { s.input.push_byte(k) }
+        } else if k >= 32 && s.input.len() < PROMPT_LIMIT { s.input.push_byte(k) }
         return true
     }
     if a.metadata || a.inspect { detail_key(mut a, fd, k)?; return true }

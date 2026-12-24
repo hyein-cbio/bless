@@ -4,7 +4,7 @@
 
 `bless` is a terminal pager written in Blood. Its goal is to make large text files quick to open and easy to navigate, including tabular data and indexed BGZF files. A locus jump should keep the surrounding file available, not turn the view into a query result. Prioritize correctness, responsive input, and low memory use. Keep familiar `less` workflows, but do not treat strict feature parity as a requirement.
 
-Work from the repository root. Run `git status --short` before editing and preserve existing changes. See `README.md` for supported features and limitations, `package.blood` for the entry point and dependencies, `main.blood` for file access and CLI handling, `stream.blood` for stdin and ordinary gzip, `bgzf.blood`, `index.blood` and `index_cache.blood` for native indexed readers, and `pane.blood`, `table.blood`, `screen.blood`, `commands.blood`, and `mouse.blood` for interactive behavior.
+Work from the repository root. Run `git status --short` before editing and preserve existing changes. See `README.md` for supported features and limitations, `package.blood` for the entry point and dependencies, `main.blood` for file access and CLI handling, `stream.blood` for stdin and ordinary gzip, `bgzf.blood`, `index.blood` and `index_cache.blood` for native indexed readers, and `pane.blood`, `table.blood`, `screen.blood`, `keyboard.blood`, `commands.blood`, and `mouse.blood` for interactive behavior.
 
 ## Find the Blood compiler
 
@@ -98,7 +98,7 @@ After editing Blood code, run these commands from the repository root:
 ```sh
 blood check
 blood test
-blood lint main.blood stream.blood bgzf.blood index.blood index_cache.blood pane.blood table.blood highlight.blood screen.blood commands.blood mouse.blood tests/*_tests.blood
+blood lint main.blood stream.blood bgzf.blood index.blood index_cache.blood pane.blood table.blood highlight.blood keyboard.blood screen.blood commands.blood mouse.blood tests/*_tests.blood
 blood build --release -o ./bls
 ```
 

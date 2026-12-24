@@ -102,7 +102,7 @@ priv fn interactive(source: Source, path: str, other: Source, second: str, keybo
         left.syntax = .Plain
         right.syntax = .Plain
     }
-    let host = terminal.host_open_fds(keyboard, 1, terminal.HostOptions { mouse, kitty: false, probes: false })
+    let host = terminal.host_open_fds(keyboard, 1, terminal.HostOptions { mouse, kitty: true, probes: false })
     defer { let _ = terminal.Host.close(move host) }
     if !host.is_tty() {
         std.os.write_stderr("bls: interactive input requires a terminal\n")

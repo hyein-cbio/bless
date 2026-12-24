@@ -37,7 +37,7 @@ Install [Blood](https://github.com/anomalyco/blood#get-started), then run these 
 ```sh
 blood check
 blood test
-blood lint main.blood stream.blood bgzf.blood index.blood index_cache.blood pane.blood table.blood highlight.blood screen.blood commands.blood mouse.blood tests/*_tests.blood
+blood lint main.blood stream.blood bgzf.blood index.blood index_cache.blood pane.blood table.blood highlight.blood keyboard.blood screen.blood commands.blood mouse.blood tests/*_tests.blood
 blood build --release -o ./bls
 ./bls main.blood
 ```
@@ -72,6 +72,12 @@ For an indexed file, type `:chr10:3000000` and press Enter. The first record **s
 Use the same line and page keys in the inspector and metadata viewer. Esc returns to the original record. Tab-separated rows use fixed 16-cell slots. The first row is pinned automatically for `.tsv`, `.tsv.gz`, `.tsv.bgz` and VCF `#CHROM` headers when data follows. The pager folds leading `##` metadata in VCF and GFF-version files, with an 8 MiB discovery budget. Narrow panes temporarily reduce the number of frozen columns so that at least one column can scroll.
 
 In two-file mode, the marker `>` identifies the active pane. Table settings and detail views affect only that pane. In sync mode, vertical keys move each pane by its own lines or pages; rows are **not** joined by coordinate. A locus jump looks up both files independently. If either lookup fails, neither pane moves. Use `s` to navigate just one file.
+
+### Korean Dubeolsik shortcuts (source builds after 0.2.0)
+
+Keep the Korean keyboard active while browsing. For example, press `ㄹ` / `ㅠ` for page forward/back, `ㅓ` / `ㅏ` for line down/up, `ㅎ` for the beginning, or `ㅂ` to quit. In the `:` prompt, Korean stays text, including column names. Bracketed paste does not run shortcuts.
+
+The Blood terminal decoder negotiates Kitty keyboard reporting without waiting before the first page. If the terminal reports key position and Shift, Shift+`ㅎ` works as `G` and Shift+`ㄹ` as `F`. Otherwise only committed single-key jamo can be mapped. A terminal or IME may delay input, discard Shift information or compose syllables before the pager receives anything. The pager does not split syllables into commands.
 
 ### Syntax highlighting (source builds after 0.2.0)
 
