@@ -7,6 +7,10 @@ on:
     types: [retry-verified-release] # Only a failed tag run with verified archives.
   workflow_dispatch: # Build candidates only; never publish a manual run.
     inputs:
+      circleci_workflow:
+        type: string
+        description: Successful native macos-validation workflow UUID from the same main push (optional)
+        required: false
       cross_arm64:
         type: boolean
         description: Cross-build on Intel for manual Apple Silicon smoke testing
@@ -40,6 +44,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_RUN: ${{ github.event.client_payload.tag_run }}
         run: python3 .github/scripts/verified-run.py
+      - name: Require a single ARM64 source
+        if: inputs.cross_arm64 && inputs.circleci_workflow != ''
+        run: exit 1
       - name: Check release budget policy
         run: python3 -B tests/release_budget.py
       - id: check
@@ -117,9 +124,28 @@ jobs:
           path: arm-ir/
           if-no-files-found: error
 
+  circleci-apple:
+    needs: version
+    if: github.event_name == 'workflow_dispatch' && inputs.circleci_workflow != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify the native CircleCI archive for this commit
+        env:
+          CIRCLE_WORKFLOW: ${{ inputs.circleci_workflow }}
+          VERSION: ${{ needs.version.outputs.number }}
+        run: python3 -B .github/scripts/circleci-arm64.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-macos-arm64
+          path: dist/*-macos-arm64.tar.gz
+          if-no-files-found: error
+
   apple:
     needs: version
-    if: needs.version.outputs.run == '' && !inputs.cross_arm64
+    if: needs.version.outputs.run == '' && !inputs.cross_arm64 && !inputs.circleci_workflow
     runs-on: macos-26
     env:
       VERSION: ${{ needs.version.outputs.number }}

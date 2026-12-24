@@ -27,4 +27,12 @@ circleci project trigger create --project-id "$PROJECT_ID" \
 # circleci pipeline run --project "circleci/$ORG_ID/$PROJECT_ID" --branch main
 ```
 
-GitHub Actions remains the sole publisher. A successful CircleCI build does not replace a GitHub release candidate or waive any publication check.
+## Native release candidates
+
+GitHub Actions remains the sole publisher. After a successful main push, copy the workflow UUID from the CircleCI macos-validation URL (not the pipeline or job UUID). Run the following on that same commit:
+
+```sh
+gh workflow run release.yml --ref main -f circleci_workflow="$WORKFLOW_ID"
+```
+
+This imports only the native Apple Silicon archive via the public CircleCI API. The importer checks the project, workflow, main push, checkout SHA, job, checksum, archive layout, executable size and CPU. Intel macOS, Linux and Windows are still tested on GitHub runners. Inspect all four candidates and use the verified tag procedure in AGENTS.md. No CircleCI token or release credentials are shared between CI providers.

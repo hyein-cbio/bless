@@ -79,7 +79,7 @@ Use `blood map --sig std` and `blood map --sig terminal` to find APIs. Inspect a
 ## macOS CI
 
 - `.circleci/config.yml` defines independent Apple Silicon builds for `main`, same-repository PRs and manual API runs. Validate it with `circleci config validate`. Use the [GitHub App setup](.circleci/README.md) with fork builds disabled; running macOS jobs can consume credits.
-- CircleCI stores its own native macOS archive and checksum for inspection. It does not publish to GitHub or automatically replace the artifacts tested by the release workflow.
+- CircleCI stores its own native macOS archive and checksum for inspection. It does not publish to GitHub. Prefer passing the successful same-commit `macos-validation` workflow UUID to the Release dispatch as `circleci_workflow` (see `.circleci/README.md`). Validate the four downloaded candidates and use the `Verified-Release` tag procedure below to promote those exact files. Do not combine this option with `cross_arm64`.
 
 ## Release policy
 
