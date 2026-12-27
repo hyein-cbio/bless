@@ -29,7 +29,7 @@ On Windows, compare the output of `Get-FileHash .\bless-0.2.1-windows-x86_64.zip
 
 ## Build from source
 
-Install [Blood](https://github.com/anomalyco/blood#get-started), then run these commands from the repository root:
+Install [Blood](https://github.com/anomalyco/blood#get-started) 0.0.25 (the version pinned by CI and the lockfile), then run these commands from the repository root:
 
 ```sh
 blood check
