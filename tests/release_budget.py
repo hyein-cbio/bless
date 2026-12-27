@@ -14,6 +14,22 @@ import metrics
 import package
 
 
+class IntelBuild(unittest.TestCase):
+    def test_intel_uses_unmodified_ir_or_direct_blood_target(self):
+        for from_ir in (False, True):
+            with patch.object(Path, 'is_dir', return_value=from_ir), \
+                    patch.object(Path, 'glob', return_value=[Path('intel-ir/0000-test.ll')]), \
+                    patch.object(subprocess, 'run') as run:
+                binary = build.compile_variant('macos-x86_64', '3', False)
+            command = run.call_args_list[0].args[0]
+            self.assertEqual(command[0], 'clang' if from_ir else 'blood')
+            self.assertIn('--target=x86_64-apple-macosx15.0' if from_ir else 'x86_64-apple-macosx15.0', command)
+            self.assertEqual(Path('intel-ir/0000-test.ll') in command, from_ir)
+            self.assertNotIn('-flto', command)
+            self.assertNotIn('--lto', command)
+            run.assert_called_with(['lipo', binary, '-verify_arch', 'x86_64'], check=True)
+
+
 class ReleaseBudget(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -60,12 +76,16 @@ class ReleaseBudget(unittest.TestCase):
         self.assertEqual(self.attempts, [('3', False), ('3', True), ('s', True)])
 
     def test_block_oversized_archives(self):
-        for platform, lto in [('macos-x86_64', True), ('windows-x86_64', False)]:
+        ladders = {
+            'macos-x86_64': [('3', False), ('3', True), ('s', True), ('z', True)],
+            'windows-x86_64': [('3', False), ('s', False), ('z', False)],
+        }
+        for platform, attempts in ladders.items():
             self.attempts.clear()
-            self.sizes = [build.LIMIT] * 3
+            self.sizes = [build.LIMIT] * len(attempts)
             with self.assertRaises(SystemExit):
                 build.build(platform)
-            self.assertEqual(self.attempts, [('3', lto), ('s', lto), ('z', lto)])
+            self.assertEqual(self.attempts, attempts)
             with self.assertRaises(SystemExit):
                 build.require_size(self.binary)
 

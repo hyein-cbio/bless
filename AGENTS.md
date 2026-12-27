@@ -8,7 +8,7 @@ Work from the repository root. Run `git status --short` before editing and prese
 
 ## Find the Blood compiler
 
-Use the `blood` executable resolved by the user's current `PATH` for all compiler, test, and guide commands. Do not assume a specific installation directory or package manager. The separate `blood-tools` utilities (such as `bgrep`) do not provide the compiler. This repository has been tested with Blood 0.0.19 on Apple Silicon macOS.
+Use the `blood` executable resolved by the user's current `PATH` for all compiler, test, and guide commands. Do not assume a specific installation directory or package manager. The separate `blood-tools` utilities (such as `bgrep`) do not provide the compiler. This repository has been tested with Blood 0.0.25 on Apple Silicon macOS.
 
 ```sh
 command -v blood
@@ -86,10 +86,10 @@ Use `blood map --sig std` and `blood map --sig terminal` to find APIs. Inspect a
 - Publish one GitHub Release for each pushed stable `vMAJOR.MINOR.PATCH` tag. Ordinary commits, local tags and manual workflow runs do not publish. Do not bump the version or push a tag without an explicit release request.
 - Before tagging, match `package.blood` and `./bls --version` to the proposed version and run the Release workflow manually on the intended commit. Check the four archives before pushing the tag.
 - `.github/workflows/release.yml` requires Windows x86-64, macOS x86-64, macOS arm64 and Linux x86-64. Each archive contains the executable, README and MIT license. Publish all four plus `SHA256SUMS` together, never a partial set. Do not bundle reference readers.
-- Keep each uncompressed release executable strictly below 1 MiB (1,048,576 bytes). The 512 KiB goal is informational. Stop at the first passing size: native builds try O3, O3 + full LTO, Os + full LTO, Oz + full LTO; Intel macOS always uses full LTO; Windows uses O3, Os, Oz via the LLVM bootstrap. Only size failures trigger another attempt. Never drop integrity checks, features or tests to meet the budget. Block publication if no variant fits or the chosen binary fails a smoke test.
+- Keep each uncompressed release executable strictly below 1 MiB (1,048,576 bytes). The 512 KiB goal is informational. Stop at the first passing size: Linux and both macOS architectures try O3, O3 + full LTO, Os + full LTO, Oz + full LTO; Windows uses O3, Os, Oz via the LLVM bootstrap. Only size failures trigger another attempt. Never drop integrity checks, features or tests to meet the budget. Block publication if no variant fits or the chosen binary fails a smoke test.
 - Review each job summary for attempted flags, binary and archive sizes, dynamic imports and change from the latest published release on the same platform. A missing baseline is not a release failure.
 - If a hosted Apple Silicon runner is unavailable, dispatch `release.yml` with `cross_arm64=true` on `main`. The Intel runner then links an ARM64 candidate. Download all four `release-*` artifacts, verify their contents and run `.github/scripts/package.py`'s `check()` on the extracted ARM64 binary on Apple Silicon. Only after successful validation, an annotated tag may include `Verified-Release: RUN_ID DIGEST`, where DIGEST is the SHA-256 of `SHA256SUMS` in workflow archive order. The tag job promotes only those exact artifacts from a successful manual run at the same commit. Without the trailer, a tag requests full native validation.
-- Blood 0.0.19 is pinned by archive digest. Recheck the Intel macOS `fstat` ABI workaround and the Windows IR bootstrap when updating the compiler. Verify real file reads, not just `--version`.
+- Blood 0.0.25 is pinned by archive digest. It emits the Intel macOS `fstat$INODE64` symbol without IR edits or mandatory LTO. On compiler updates, test both `blood build --release --target x86_64-apple-macosx15.0 --lto off -o ./bls-intel` and the CI link from unmodified shards. Recheck the Windows IR bootstrap. Verify real file reads, not just `--version`.
 
 ## Validate changes
 

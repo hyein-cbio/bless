@@ -6,7 +6,6 @@ import subprocess
 
 LIMIT = 1024 * 1024  # Strictly less than 1 MiB, before compression.
 NATIVE = (('3', False), ('3', True), ('s', True), ('z', True))
-INTEL = NATIVE[1:]  # Mach-O cross-shard relocations require full LTO.
 WINDOWS = (('3', False), ('s', False), ('z', False))
 
 
@@ -42,26 +41,32 @@ def windows_build(opt):
 def compile_variant(platform, opt, lto):
     if platform == 'windows-x86_64':
         return windows_build(opt)
-    if platform == 'macos-x86_64':
-        subprocess.run(['bash', '.github/scripts/intel-macos.sh', opt], check=True)
-        return Path('bls-intel')
-    if platform == 'macos-arm64' and Path('arm-ir').is_dir():
-        command = ['clang', '--target=arm64-apple-macosx15.0', '-mcpu=apple-m1', f'-O{opt}',
-                   '-ffp-contract=off', '-Wno-override-module', '-Wl,-dead_strip',
-                   *sorted(Path('arm-ir').glob('*.ll')), '-o', './bls']
+    intel = platform == 'macos-x86_64'
+    binary = Path('bls-intel' if intel else 'bls')
+    ir = Path('intel-ir' if intel else 'arm-ir')
+    if platform.startswith('macos-') and ir.is_dir():
+        # GitHub runners link the unmodified shards produced by Blood on Linux.
+        arch = 'x86_64' if intel else 'arm64'
+        cpu = '-march=x86-64-v3' if intel else '-mcpu=apple-m1'
+        command = ['clang', f'--target={arch}-apple-macosx15.0', cpu, f'-O{opt}',
+                   '-ffp-contract=off', '-Wno-override-module', '-Wl,-dead_strip,-x',
+                   *sorted(ir.glob('*.ll')), '-o', binary]
         if lto:
             command.append('-flto')
-        subprocess.run(command, check=True)
-        return Path('bls')
-    command = ['blood', 'build', '--release', '--opt', opt, '-o', './bls']
-    if lto:
-        command += ['--lto', 'full']
+    else:
+        command = ['blood', 'build', '--release', '--opt', opt, '-o', binary]
+        if intel:
+            command += ['--target', 'x86_64-apple-macosx15.0']
+        if lto:
+            command += ['--lto', 'full']
     subprocess.run(command, check=True)
-    return Path('bls')
+    if intel:
+        subprocess.run(['lipo', binary, '-verify_arch', 'x86_64'], check=True)
+    return binary
 
 
 def build(platform):
-    variants = {'macos-x86_64': INTEL, 'windows-x86_64': WINDOWS}.get(platform, NATIVE)
+    variants = WINDOWS if platform == 'windows-x86_64' else NATIVE
     report(f'### {platform} — executable budget: < {LIMIT:,} bytes\n')
     for opt, lto in variants:
         binary = compile_variant(platform, opt, lto)
