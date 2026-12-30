@@ -177,7 +177,7 @@ def highlighting(root):
     print('syntax colors, split panes, sanitization, NO_COLOR and redirection passed')
 
 
-def indexed(root):
+def indexed(root, binary=BLESS):
     files = []
     for label, delta, flags in [('left', 1, []), ('right', 9, ['-C'])]:
         path = root / f'{label}.vcf.gz'
@@ -186,7 +186,7 @@ def indexed(root):
         path.write_bytes(subprocess.check_output(['bgzip', '-c'], input=(header + data).encode()))
         subprocess.run(['tabix', *flags, '-p', 'vcf', path], check=True)
         files.append(path)
-    with viewer(*files) as send:
+    with viewer(*files, binary=binary) as send:
         send(b'', b'#CHROM', b'left0', b'right0', absent=[b'##fileformat'])
         send(b'M', b'##fileformat', b'##source', b'Metadata')
         send(b'M', b'left0')
@@ -204,7 +204,7 @@ def indexed(root):
         send(b':chr10:1000\r', b'left1 ', b'2000009')
     # The TBI stays on disk while a preferred CSI appears, breaks, and goes away.
     path = files[0]
-    with viewer(path) as send:
+    with viewer(path, binary=binary) as send:
         send(b'', b'left0')
         send(b':chr10:1000\r', b'left1 ')
         subprocess.run(['tabix', '-C', '-p', 'vcf', path], check=True)

@@ -24,11 +24,15 @@ def check(binary, version):
             raise SystemExit('Piped bytes changed')
         if subprocess.check_output([binary, '--gzip'], input=gzip.compress(data), timeout=15) != data:
             raise SystemExit('Gzip stdin smoke test failed')
-        # One standard BGZF member from tests/bgzf_tests.blood.
-        path.write_bytes(bytes.fromhex(
-            '1f8b08040000000000ff0600424302002100cb48cdc9c9e7020020303a3606000000'))
-        if subprocess.check_output([binary, '--bgzf', path], timeout=15) != b'hello\n':
-            raise SystemExit('BGZF smoke test failed')
+        # Two distinct members: catch both a bad boundary crossing and a
+        # reader that treats packed virtual offsets as ordinary byte offsets.
+        first = bytes.fromhex('1f8b08040000000000ff0600424302002100cb48cdc9c9e7020020303a3606000000')
+        second = bytes.fromhex('1f8b08040000000000ff06004243020021002bcf2fca49e10200a86138dd06000000')
+        path.write_bytes(first + second)
+        for args, expected in [([], b'hello\nworld\n'), (['4', '5'], b'o\nwor'),
+                               ([str((len(first) << 16) | 1), '3'], b'orl')]:
+            if subprocess.check_output([binary, '--bgzf', path, *args], timeout=15) != expected:
+                raise SystemExit(f'BGZF smoke test failed at {args}')
 
 
 def package(binary, version, platform):
