@@ -7,7 +7,7 @@
 - **Direct:** CircleCI on Apple Silicon builds the probe and pager with `--opt 3 --lto off`. The importer accepts only the successful CircleCI job for that exact `main` push. When the release uses GitHub's Apple Silicon job instead, that job supplies the pair. Rosetta is not required for artifact transfer.
 - **IR:** Linux emits plain release IR. Blood does not allow `--opt` or `--lto` with `--emit ir`. Check the exported flags, hash the shards before and after linking and use the release Clang linker at `-O3` without `-flto`. Only this verified Intel pager is packaged for distribution.
 
-Both routes must pass without a size fallback. Each checks the architecture, probe, executable size (<1 MiB), version, regular file, stdin, gzip, BGZF cross-member reads and packed offsets, plus TBI/CSI jumps and index invalidation in a PTY. The tests use synthetic data. HTSlib tools are fixture generators only. Source and artifact hashes detect mismatches, not malicious substitutions; use only trusted builders and artifacts.
+Both routes must pass without a size fallback. Each checks the architecture, probe, executable size (<1 MiB), version, regular file, stdin, gzip, BGZF cross-member reads and packed offsets, plus TBI/CSI jumps and index invalidation in a PTY. The tests use synthetic data. Linux generates the fixtures once with `bgzip` and `tabix`. Native Intel checks use fresh copies of the checksum-verified files and require no HTSlib installation. Source and artifact hashes detect mismatches, not malicious substitutions; use only trusted builders and artifacts.
 
 ## Manual reproduction
 
@@ -23,7 +23,7 @@ python3 -B tests/integration/intel_mac.py prepare direct /tmp/bls-direct
 python3 -B tests/integration/intel_mac.py prepare ir /tmp/bls-ir
 ```
 
-Transfer the two directories, including the manifests, to an Intel Mac with Xcode command line tools, `bgzip` and `tabix` on PATH. No compiler is needed there other than Clang.
+Transfer the two directories, including the manifests, to an Intel Mac with Xcode command line tools. For local runs put `bgzip` and `tabix` on PATH or generate data elsewhere with `python3 -B tests/integration/viewer.py --make-fixtures /tmp/fixtures`, transfer it and add `--fixtures /tmp/fixtures` to both commands. No compiler is needed there other than Clang.
 
 ```sh
 python3 -B tests/integration/intel_mac.py verify direct /tmp/bls-direct

@@ -15,6 +15,7 @@ on:
       - .circleci/config.yml
       - tests/integration/intel/**
       - tests/integration/intel_mac.py
+      - tests/integration/viewer.py
   workflow_call:
     inputs:
       version:
@@ -45,6 +46,14 @@ jobs:
           blood pkg fetch
           python3 -B tests/integration/intel/test_driver.py
           python3 -B tests/integration/intel_mac.py prepare ir intel-ir
+      - name: Generate portable indexed fixtures once on Linux
+        run: |
+          if ! command -v bgzip || ! command -v tabix; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tabix
+          fi
+          python3 -B tests/integration/viewer.py --make-fixtures intel-ir/fixtures
+          (cd intel-ir/fixtures && sha256sum *.vcf.gz* > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: intel-ir
@@ -81,19 +90,15 @@ jobs:
         with:
           name: intel-ir
           path: intel-ir
-      - name: Provide bgzip and tabix for synthetic PTY fixtures
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: |
-          if ! command -v bgzip || ! command -v tabix; then brew install htslib; fi
-          command -v bgzip
-          command -v tabix
+      - name: Verify synthetic fixtures before copying into each test directory
+        working-directory: intel-ir/fixtures
+        run: shasum -a 256 -c SHA256SUMS
       - name: Verify the direct binary on native Intel
         id: direct
-        run: python3 -B tests/integration/intel_mac.py verify direct intel-direct
+        run: python3 -B tests/integration/intel_mac.py verify direct intel-direct --fixtures intel-ir/fixtures
       - name: Link and verify the unmodified Linux IR on native Intel
         if: ${{ !cancelled() && (success() || steps.direct.outcome == 'failure') }}
-        run: python3 -B tests/integration/intel_mac.py verify ir intel-ir --output ./bls-intel
+        run: python3 -B tests/integration/intel_mac.py verify ir intel-ir --fixtures intel-ir/fixtures --output ./bls-intel
       - name: Package only after both native checks pass
         if: inputs.version != ''
         run: python3 .github/scripts/package.py "$VERSION" macos-x86_64 ./bls-intel

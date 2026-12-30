@@ -118,7 +118,7 @@ def require_intel():
     require(translated.strip() in ('', '0') and vendor.strip() == 'GenuineIntel', 'Not native Intel hardware')
 
 
-def verify(folder, route, native, output):
+def verify(folder, route, native, output, fixtures):
     require(__debug__, 'Run without Python -O: PTY assertions required')
     if native:
         require_intel()
@@ -146,7 +146,7 @@ def verify(folder, route, native, output):
             else:
                 build.require_size(binary)
                 package.check(binary, version)
-                viewer.indexed(work, binary=binary)
+                viewer.indexed(work, binary=binary, fixtures=fixtures)
                 if output:
                     shutil.copy2(binary, output)
     build.report(f"{'Native Intel' if native else 'Local rehearsal'} passed: {route}, O3 without LTO")
@@ -158,8 +158,9 @@ if __name__ == '__main__':
     parser.add_argument('route', choices=['direct', 'ir'])
     parser.add_argument('folder', type=Path)
     parser.add_argument('--output', type=Path, help='save the verified native pager')
+    parser.add_argument('--fixtures', type=Path, help='pre-generated viewer test data')
     args = parser.parse_args()
     if args.action == 'prepare':
         prepare(args.folder.resolve(), args.route)
     else:
-        verify(args.folder.resolve(), args.route, args.action == 'verify', args.output)
+        verify(args.folder.resolve(), args.route, args.action == 'verify', args.output, args.fixtures)

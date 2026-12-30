@@ -8,7 +8,9 @@ from pathlib import Path
 import pty
 import re
 import select
+import shutil
 import struct
+import sys
 import subprocess
 import tempfile
 import termios
@@ -177,15 +179,26 @@ def highlighting(root):
     print('syntax colors, split panes, sanitization, NO_COLOR and redirection passed')
 
 
-def indexed(root, binary=BLESS):
-    files = []
+def indexed_fixtures(root):
+    root.mkdir()
     for label, delta, flags in [('left', 1, []), ('right', 9, ['-C'])]:
         path = root / f'{label}.vcf.gz'
         header = '##fileformat=VCFv4.3\n##source=fixture\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
         data = ''.join(f'chr10\t{i * 1000 + delta}\t{label}{i}\tA\tC\t.\tPASS\t.\n' for i in range(5000))
         path.write_bytes(subprocess.check_output(['bgzip', '-c'], input=(header + data).encode()))
         subprocess.run(['tabix', *flags, '-p', 'vcf', path], check=True)
-        files.append(path)
+    # Stage a second index for the live replacement test below.
+    left = root / 'left.vcf.gz'
+    subprocess.run(['tabix', '-C', '-p', 'vcf', left], check=True)
+
+
+def indexed(root, binary=BLESS, fixtures=None):
+    if fixtures is None:
+        fixtures = root / 'fixtures'
+        indexed_fixtures(fixtures)
+    files = [root / 'left.vcf.gz', root / 'right.vcf.gz']
+    for name in ('left.vcf.gz', 'left.vcf.gz.tbi', 'right.vcf.gz', 'right.vcf.gz.csi'):
+        shutil.copyfile(fixtures / name, root / name)
     with viewer(*files, binary=binary) as send:
         send(b'', b'#CHROM', b'left0', b'right0', absent=[b'##fileformat'])
         send(b'M', b'##fileformat', b'##source', b'Metadata')
@@ -207,9 +220,9 @@ def indexed(root, binary=BLESS):
     with viewer(path, binary=binary) as send:
         send(b'', b'left0')
         send(b':chr10:1000\r', b'left1 ')
-        subprocess.run(['tabix', '-C', '-p', 'vcf', path], check=True)
-        send(b':chr10:2M\r', b'2000001')
         csi = Path(f'{path}.csi')
+        shutil.copyfile(fixtures / csi.name, csi)
+        send(b':chr10:2M\r', b'2000001')
         csi.write_bytes(b'corrupt replacement')
         send(b':chr10:3M\r', b'No matching', b'2000001')
         csi.unlink()
@@ -225,7 +238,11 @@ def indexed(root, binary=BLESS):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--indexed', action='store_true', help='also use bgzip and tabix fixtures')
+    parser.add_argument('--make-fixtures', type=Path, help='generate transferable synthetic TBI/CSI fixtures only')
     args = parser.parse_args()
+    if args.make_fixtures:
+        indexed_fixtures(args.make_fixtures)
+        sys.exit(0)
     with tempfile.TemporaryDirectory() as d:
         tables(Path(d))
         keyboard(Path(d))
