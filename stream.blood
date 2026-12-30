@@ -62,6 +62,7 @@ struct Feed {
     decoder: std.compress.gzip.Decoder = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX }),
     buf: std.bytes.Bytes = std.bytes.Bytes.new(),
     out: Vec<u8> = [],
+    plain_len: u64 = 0,
     held: u64 = 0,
     sniff: bool = false,
     gzip: bool = false,
@@ -69,9 +70,16 @@ struct Feed {
     done: bool = false,
 }
 
+// Borrow the read buffer for plain bytes until the next step. Only the
+// gzip decoder needs separate output storage.
+fn feed_bytes(f: Feed) -> [u8] from { f } {
+    if f.gzip { f.out.view_of() } else { f.buf.view_range(0, f.plain_len) }
+}
+
 // False means a live pipe has no bytes ready. Never wait on stdin while the
 // terminal is in raw mode. A split gzip signature is held until byte two.
 fn feed_step(mut f: Feed, input: std.os.Fd, poll: bool) -> bool needs { std.os.Libc } fails { std.os.Errno, std.compress.gzip.Error } {
+    f.plain_len = 0
     f.out.clear()
     if f.buf.is_empty() { f.buf.resize(BLOCK, 0) }
     if f.gzip {
@@ -101,7 +109,7 @@ fn feed_step(mut f: Feed, input: std.os.Fd, poll: bool) -> bool needs { std.os.L
     if f.gzip {
         let _ = f.decoder.push_bounded(bytes, UNIT, mut f.out)?
     } else {
-        f.out = bytes.to_vec()
+        f.plain_len = len
         f.done = f.eof
     }
     true
@@ -111,7 +119,8 @@ fn copy_input(fd: std.os.Fd, gzip: bool) needs { std.os.Libc } fails { std.os.Er
     let feed = Feed { gzip }
     while !feed.done {
         let _ = feed_step(mut feed, fd, false)?
-        if !feed.out.is_empty() { std.os.write_raw_all(1, feed.out)? }
+        let bytes = feed_bytes(feed)
+        if !bytes.is_empty() { std.os.write_raw_all(1, bytes)? }
     }
 }
 
@@ -139,9 +148,10 @@ fn pump(mut p: Pane, source: Source) -> bool needs { std.os.Libc } fails { std.o
         // between batches even when the producer never closes the pipe.
         for _ in 0u64..8 {
             if !feed_step(mut p.feed, input, source.pipe)? { break }
-            if !p.feed.out.is_empty() {
-                std.os.write_all(source.fd, p.feed.out)?
-                p.w.size += p.feed.out.len()
+            let bytes = feed_bytes(p.feed)
+            if !bytes.is_empty() {
+                std.os.write_all(source.fd, bytes)?
+                p.w.size += bytes.len()
                 p.w.count = 0
             }
             if p.feed.done { p.streaming = false; break }

@@ -32,6 +32,23 @@ test "gzip feed bounds each output step and reads concatenated members" {
     }
 }
 
+test "plain feed borrows a full block and short tail without allocating gzip output" {
+    provide { std.sys.Host, std.os.Libc } {
+        let (fd, path) = scratch()?
+        defer {
+            std.os.close_quiet(move fd)
+            if !path.is_empty() { std.os.unlink_quiet(path) }
+        }
+        let _ = fd.pwrite("a".repeat(BLOCK), 0)?
+        let _ = fd.pwrite("tail", BLOCK)?
+        let f = Feed { sniff: true }
+        assert feed_step(mut f, fd, false)? && feed_bytes(f).len() == BLOCK
+        assert feed_step(mut f, fd, false)? && std.bytes.to_str(feed_bytes(f))? == "tail"
+        assert feed_step(mut f, fd, false)? && f.done && feed_bytes(f).is_empty()
+        assert f.out.cap() == 0
+    }
+}
+
 test "stream sniffing preserves a single partial magic byte at EOF" {
     provide { std.sys.Host, std.os.Libc } {
         let (fd, path) = scratch()?
@@ -42,8 +59,8 @@ test "stream sniffing preserves a single partial magic byte at EOF" {
         let _ = fd.pwrite("\x1f", 0)?
         let f = Feed { sniff: true }
         assert feed_step(mut f, fd, false)?
-        assert f.held == 1 && f.out.is_empty()
+        assert f.held == 1 && feed_bytes(f).is_empty()
         assert feed_step(mut f, fd, false)?
-        assert f.done && !f.gzip && f.out.len() == 1 && f.out[0] == 31
+        assert f.done && !f.gzip && feed_bytes(f).len() == 1 && feed_bytes(f)[0] == 31
     }
 }
