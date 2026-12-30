@@ -27,6 +27,7 @@ jobs:
             blood check
             blood test --release
             python3 tests/release_budget.py
+            python3 tests/integration/intel/test_driver.py
       - run:
           name: Build and exercise the native pager
           command: |
@@ -40,8 +41,12 @@ jobs:
       - run:
           name: Cross-build Intel macOS and check the deployment target
           command: |
-            python3 .github/scripts/build.py macos-x86_64
-            xcrun vtool -show-build ./bls-intel | grep -E 'minos 15\.0(\.0)?$'
+            python3 tests/integration/intel_mac.py prepare direct intel-direct
+            lipo intel-direct/bls-intel -verify_arch x86_64
+            xcrun vtool -show-build intel-direct/bls-intel | grep -E 'minos 15\.0(\.0)?$'
+      - store_artifacts:
+          path: intel-direct
+          destination: intel-direct
       - run:
           name: Smoke-test and package only binaries that run on this VM
           command: |
@@ -53,7 +58,7 @@ jobs:
             }
             package macos-arm64 ./bls
             if /usr/bin/arch -x86_64 /usr/bin/true; then
-              package macos-x86_64 ./bls-intel
+              package macos-x86_64 ./intel-direct/bls-intel
             else
               echo 'Rosetta unavailable: Intel execution and packaging skipped.'
             fi

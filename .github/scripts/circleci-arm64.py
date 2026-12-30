@@ -1,4 +1,5 @@
-"""Import the public native ARM64 candidate for this exact main push. No CI tokens."""
+"""Import public macOS artifacts from a verified CircleCI main push."""
+import argparse
 import gzip
 import hashlib
 import io
@@ -6,7 +7,10 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import tarfile
+import time
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 from uuid import UUID
 
@@ -71,6 +75,45 @@ def candidate(job, version):
     report(f'CircleCI job `{job}`: bls {binary.size:,} bytes, archive {len(data):,} bytes, SHA-256 `{digest}`')
 
 
+def wait_for_check(commit):
+    # Toolchain pushes start both providers concurrently. Look up only the
+    # GitHub App check on this SHA; checked_job independently checks its origin.
+    endpoint = f'repos/hyein-cbio/bless/commits/{commit}/check-runs'
+    for _ in range(40):
+        checks = json.loads(subprocess.check_output(['gh', 'api', endpoint]))
+        for check in checks['check_runs']:
+            if check['app']['slug'] != 'circleci-checks' or not check['name'].startswith('macos-validation'):
+                continue
+            if check['conclusion'] == 'success':
+                return UUID(urlsplit(check['details_url']).path.rstrip('/').split('/')[-1])
+            if check['status'] == 'completed':
+                raise SystemExit(f"CircleCI check ended: {check['conclusion']}")
+        time.sleep(15)
+    raise SystemExit('No successful macos-validation check for this commit within ten minutes')
+
+
+def direct_artifacts(job, folder):
+    base = f'https://output.circle-artifacts.com/output/job/{job}/artifacts/0/intel-direct/'
+    folder.mkdir(exist_ok=False)
+    manifest = get(base + 'manifest.json', 64 * 1024)
+    files = json.loads(manifest)['files']
+    for name in ('probe', 'bls-intel'):
+        data = get(base + name, LIMIT)
+        if not 0 < len(data) < LIMIT or hashlib.sha256(data).hexdigest() != files[name]:
+            raise SystemExit(f'Invalid direct artifact: {name}')
+        (folder / name).write_bytes(data)
+    (folder / 'manifest.json').write_bytes(manifest)
+    report(f'CircleCI Intel direct build: `{job}`, manifest SHA-256 `{hashlib.sha256(manifest).hexdigest()}`')
+
+
 if __name__ == '__main__':
-    job = checked_job(UUID(os.environ['CIRCLE_WORKFLOW']), os.environ['GITHUB_SHA'])
-    candidate(job, os.environ['VERSION'])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--intel', type=Path, help='download the direct Intel test pair instead of ARM64')
+    args = parser.parse_args()
+    commit = os.environ['GITHUB_SHA']
+    workflow = os.environ.get('CIRCLE_WORKFLOW')
+    job = checked_job(UUID(workflow) if workflow else wait_for_check(commit), commit)
+    if args.intel:
+        direct_artifacts(job, args.intel)
+    else:
+        candidate(job, os.environ['VERSION'])

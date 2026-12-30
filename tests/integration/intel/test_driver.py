@@ -1,4 +1,5 @@
 """Portable negative checks, not a substitute for the native Intel job."""
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -9,6 +10,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import intel_mac as driver
+
+spec = importlib.util.spec_from_file_location('circle', driver.ROOT / '.github/scripts/circleci-arm64.py')
+circle = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(circle)
 
 
 class Guards(unittest.TestCase):
@@ -54,6 +59,22 @@ class Guards(unittest.TestCase):
             shard.unlink()
             with self.assertRaises(SystemExit):
                 driver.validate_manifest(root, 'ir', True)
+
+    def test_direct_download_rejects_changed_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = json.dumps({'files': {'probe': '0' * 64}}).encode()
+            with patch.object(circle, 'get', side_effect=[bad, b'changed']), self.assertRaises(SystemExit):
+                circle.direct_artifacts('job', Path(tmp) / 'direct')
+
+    def test_circleci_rejects_another_checkout(self):
+        workflow = dict(project_slug=circle.PROJECT, name='macos-validation', status='success',
+                        pipeline_id='00000000-0000-0000-0000-000000000001')
+        pipeline = dict(project_slug=circle.PROJECT, trigger_parameters={
+            'circleci': {'event_type': 'push'},
+            'github_app': dict(repo_full_name='hyein-cbio/bless', full_ref='refs/heads/main',
+                               commit_sha='expected', checkout_sha='other')})
+        with patch.object(circle, 'api', side_effect=[workflow, pipeline]), self.assertRaises(SystemExit):
+            circle.checked_job('workflow', 'expected')
 
     def test_rosetta_is_not_a_native_pass(self):
         with patch.object(driver.platform, 'system', return_value='Darwin'), \
