@@ -84,9 +84,22 @@ fn previous(mut w: Window, fd: std.os.Fd, start: u64) -> u64 needs { std.os.Libc
 }
 
 fn display(data: [u8], width: u64) -> str {
+    if width == 0 { return "" }
     let s = std.text.from_utf8_lossy(data)
-    if terminal.has_term_hazard(s) { return ui.tokens.fit(terminal.sanitize(s), width, .Right) }
-    ui.tokens.fit(s, width, .Right)
+    if terminal.has_term_hazard(s) {
+        // Already checked: skip sanitize's second hazard scan. Keep stripping
+        // complete terminal sequences, not just the ESC character.
+        let clean = std.bytes.Bytes.with_capacity(s.len())
+        terminal.push_sanitized(mut clean, s, true)
+        s = std.bytes.Bytes.into_str_lossy(move clean)
+    }
+    // Keep the owned string when it fits. Only copy a clipped grapheme prefix.
+    let cut = ui.tokens.trim_with(s, 0, s.len(), width, .Right, .Unicode)
+    if !cut.dots { return s }
+    let prefix = std.text.with_capacity(cut.head + 3)
+    prefix.push(s[..cut.head])
+    prefix.push("…")
+    prefix
 }
 
 fn stdin_is_tty() -> bool needs { Tty } {

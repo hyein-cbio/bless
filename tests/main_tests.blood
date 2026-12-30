@@ -6,6 +6,15 @@ test "sanitize terminal controls and fit wide text" {
     assert display("한글", 3).str_width() <= 3
 }
 
+test "owned display preserves sanitized grapheme boundaries at every width" {
+    for text in ["é한글끝", "a👩‍💻b", "\x1b[31m빨강\x1b[0m", "abc\t123\r", "a\u{202e}b", "\x1b]2;title\x07ok"] {
+        let clean = terminal.sanitize(text)
+        for width in 0u64..12 {
+            assert display(text, width) == ui.tokens.fit(clean, width, .Right)
+        }
+    }
+}
+
 test "scan across block boundaries and preserve blank and unterminated lines" {
     provide { std.sys.Host, std.os.Libc } {
         let dir = std.r#test.TempDir.new()?
