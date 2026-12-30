@@ -1,0 +1,21 @@
+namespace probe;
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        try {
+            let fd = std.os.open("fixture.txt", std.os.O_RDONLY, 0)?
+            defer std.os.close_quiet(move fd)
+            let st = fd.fstat()?
+            let mode = std.sys.stat_mode(st)
+            let size = std.sys.stat_size(st)
+            std.os.write_stderr("mode=$mode size=$size\n")
+            if (mode & 0xf000) != 0x8000 || size != 6 { return 1 }
+            0
+        } catch {
+            std.os.Errno { code } => {
+                std.os.write_stderr("errno=$code\n")
+                2
+            }
+        }
+    }
+}

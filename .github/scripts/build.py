@@ -38,6 +38,17 @@ def windows_build(opt):
     return Path('win-ir/blood0.exe')
 
 
+def link_macos(shards, binary, arch, opt, lto):
+    # Link exactly the unmodified Blood shards, never patch generated IR.
+    cpu = '-march=x86-64-v3' if arch == 'x86_64' else '-mcpu=apple-m1'
+    command = ['clang', f'--target={arch}-apple-macosx15.0', cpu, f'-O{opt}',
+               '-ffp-contract=off', '-Wno-override-module', '-Wl,-dead_strip,-x',
+               *shards, '-o', binary]
+    if lto:
+        command.append('-flto')
+    subprocess.run(command, check=True)
+
+
 def compile_variant(platform, opt, lto):
     if platform == 'windows-x86_64':
         return windows_build(opt)
@@ -45,21 +56,14 @@ def compile_variant(platform, opt, lto):
     binary = Path('bls-intel' if intel else 'bls')
     ir = Path('intel-ir' if intel else 'arm-ir')
     if platform.startswith('macos-') and ir.is_dir():
-        # GitHub runners link the unmodified shards produced by Blood on Linux.
-        arch = 'x86_64' if intel else 'arm64'
-        cpu = '-march=x86-64-v3' if intel else '-mcpu=apple-m1'
-        command = ['clang', f'--target={arch}-apple-macosx15.0', cpu, f'-O{opt}',
-                   '-ffp-contract=off', '-Wno-override-module', '-Wl,-dead_strip,-x',
-                   *sorted(ir.glob('*.ll')), '-o', binary]
-        if lto:
-            command.append('-flto')
+        link_macos(sorted(ir.glob('*.ll')), binary, 'x86_64' if intel else 'arm64', opt, lto)
     else:
         command = ['blood', 'build', '--release', '--opt', opt, '-o', binary]
         if intel:
             command += ['--target', 'x86_64-apple-macosx15.0']
         if lto:
             command += ['--lto', 'full']
-    subprocess.run(command, check=True)
+        subprocess.run(command, check=True)
     if intel:
         subprocess.run(['lipo', binary, '-verify_arch', 'x86_64'], check=True)
     return binary
