@@ -32,9 +32,32 @@ test "resource: generated access patterns retain a bounded decoded working set" 
     }
 }
 
+// With the cache full, decoding another member of the same shape reuses
+// both the evicted member's storage and the decoder's working memory.
+@budget(max_heap_allocs: 0)
+priv fn decode_warm(block: [u8], mut cache: BlockCache) -> std.bytes.Bytes fails { std.os.Errno } {
+    decode_member(block, mut cache)?
+}
+
+test "resource: warm BGZF decode reuses the oldest buffer" {
+    let cache = BlockCache {}
+    let raw = std.bytes.Bytes.new()
+    for i in 0u64..8192 { raw.push_u64_le(i) }
+    let block = std.bytes.Bytes.new()
+    index_member(mut block, raw)
+    for i in 0u64..MIN_RECENT {
+        let data = decode_member(block, mut cache)?
+        cache.recent.push(CachedBlock { base: i * UNIT, next: (i + 1) * UNIT, data: move data })
+    }
+    let data = decode_warm(block, mut cache)?
+    assert data.len() == UNIT && std.bytes.common_prefix_len(data, raw) == UNIT
+    assert cache.recent.len() == MIN_RECENT - 1 && cache.recent[0].base == UNIT
+}
+
 @budget(max_heap_allocs: 0)
 priv fn rejects_oversize(block: [u8]) -> bool {
-    try { let _ = decode_member(block)?; false } catch { std.os.Errno { .. } => true }
+    let cache = BlockCache {}
+    try { let _ = decode_member(block, mut cache)?; false } catch { std.os.Errno { .. } => true }
 }
 
 test "resource: oversized ISIZE never triggers an allocation" {

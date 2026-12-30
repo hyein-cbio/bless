@@ -8,10 +8,11 @@ fn hello_member() -> Vec<u8> {
 test "decode one standard BGZF member and reject a bad CRC" {
     let block = hello_member()
     assert member_size(block) == 34
-    let line = decode_member(block)?
+    let cache = BlockCache {}
+    let line = decode_member(block, mut cache)?
     assert line.to_str()? == "hello\n"
     block[26] = 0
-    let rejected = try { let _ = decode_member(block)?; false } catch { std.os.Errno { .. } => true }
+    let rejected = try { let _ = decode_member(block, mut cache)?; false } catch { std.os.Errno { .. } => true }
     assert rejected
 }
 

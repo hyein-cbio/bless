@@ -145,7 +145,7 @@ Two-file mode requires a terminal. Plain files use a 32 KiB `pread` cache and by
 
 `bless` has one BGZF reader, written in Blood. It uses `std.compress.deflate` and validates each visited block's length, CRC32, and uncompressed size. HTSlib and noodles are optional reference programs, not build or runtime dependencies. It supports the standard 18-byte bgzip header (XLEN=6, BC only). No external tools or indexes are needed. Backward navigation checks up to 64 KiB of compressed input per preceding block. The status bar shows `compressed_offset:in_block_offset`. For `--bgzf FILE [VIRTUAL_OFFSET [COUNT]]`, pass the packed decimal offset `compressed_offset * 65536 + in_block_offset`, not a linear uncompressed byte offset. Raw output requires redirection.
 
-Each pane retains the current block and 2–8 recently used decoded blocks. Reuse grows the cache; sequential misses shrink it. Read-ahead follows the direction of movement and buffers up to 128 KiB of compressed data without decoding speculative blocks. GZI indexes are not supported.
+Each pane retains the current block and 2–8 recently used decoded blocks. Reuse grows the cache; sequential misses shrink it. Each reader reuses its DEFLATE workspace and recycles evicted buffers without overwriting the active block. Read-ahead follows the direction of movement and buffers up to 128 KiB of compressed data without decoding speculative blocks. GZI indexes are not supported.
 
 ## Tests
 
