@@ -1,6 +1,6 @@
 # macOS CI
 
-This workflow tests Apple Silicon independently of GitHub's macOS runner queue. It runs on one `m4pro.medium` VM. It builds the native pager, runs Blood release tests and PTY suites, cross-builds the Intel binary, and stores archives and `SHA256SUMS` under `macos`. The Intel archive is produced only if Rosetta is available and the Intel executable passes the smoke tests. This is not native Intel hardware testing.
+This workflow tests Apple Silicon independently of GitHub's macOS runner queue. It runs on one `m4pro.medium` VM. It builds the native pager, runs Blood release tests and PTY suites, cross-builds the Intel binary, and stores archives and `SHA256SUMS` under `macos`. The Intel archive is produced only if Rosetta is available and the Intel executable passes the smoke tests. This is not native Intel hardware testing. A separate `intel-direct` artifact directory always contains the direct executable, ABI probe and hash manifest, even without Rosetta. GitHub Actions verifies these on native Intel hardware alongside the Linux IR route. See [Intel regression checks](../tests/integration/intel/README.md).
 
 ## Connect the repository
 
@@ -35,4 +35,4 @@ GitHub Actions remains the sole publisher. After a successful main push, copy th
 gh workflow run release.yml --ref main -f circleci_workflow="$WORKFLOW_ID"
 ```
 
-This imports only the native Apple Silicon archive via the public CircleCI API. The importer checks the project, workflow, main push, checkout SHA, job, checksum, archive layout, executable size and CPU. Intel macOS, Linux and Windows are still tested on GitHub runners. Inspect all four candidates and use the verified tag procedure in AGENTS.md. No CircleCI token or release credentials are shared between CI providers.
+This imports the native Apple Silicon archive and, separately, the direct Intel test pair via the public CircleCI API. The importer checks the project, workflow, main push, checkout SHA, job, checksum, archive layout, executable size and CPU. Intel macOS, Linux and Windows are still tested on GitHub runners. Inspect all four candidates and use the verified tag procedure in AGENTS.md. No CircleCI token or release credentials are shared between CI providers.

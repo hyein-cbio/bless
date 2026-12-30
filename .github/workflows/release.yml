@@ -17,6 +17,7 @@ on:
         default: false
 
 permissions:
+  checks: read
   contents: read
   actions: read
 
@@ -97,20 +98,13 @@ jobs:
           name: release-linux-x86_64
           path: dist/*.tar.gz
           if-no-files-found: error
-      # Emit target IR on Linux so neither job waits for an Apple Silicon runner.
-      - name: Emit cross-target IR
+      - name: Emit Windows IR
         run: |
           blood build --release --target x86_64-pc-windows-msvc --emit ir -o win-ir
-          blood build --release --target x86_64-apple-macosx15.0 --emit ir -o intel-ir
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-ir
           path: win-ir/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: intel-ir
-          path: intel-ir/
           if-no-files-found: error
 
       - name: Emit ARM64 IR for an offline hardware check
@@ -178,52 +172,25 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  intel:
-    needs: [version, linux]
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        with:
-          name: intel-ir
-          path: intel-ir
-      - name: Verify on Intel hardware and package
-        run: |
-          python3 .github/scripts/build.py macos-x86_64
-          python3 .github/scripts/package.py '${{ needs.version.outputs.number }}' macos-x86_64 ./bls-intel
-      - name: Report Intel release metrics
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/metrics.py '${{ needs.version.outputs.number }}' macos-x86_64 ./bls-intel
+      - name: Prepare direct Intel pair for the native regression job
+        run: python3 -B tests/integration/intel_mac.py prepare direct intel-direct
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-macos-x86_64
-          path: dist/*.tar.gz
+          name: intel-direct
+          path: intel-direct/
           if-no-files-found: error
 
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        if: inputs.cross_arm64
-        with:
-          name: arm-ir
-          path: arm-ir
-      - name: Cross-build Apple Silicon candidate for manual execution testing
-        if: inputs.cross_arm64
-        env:
-          VERSION: ${{ needs.version.outputs.number }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 .github/scripts/build.py macos-arm64
-          xcrun vtool -show-build ./bls | grep -E 'minos 15\.0(\.0)?$'
-          python3 .github/scripts/package.py "$VERSION" macos-arm64 ./bls --arm-candidate
-          python3 .github/scripts/metrics.py "$VERSION" macos-arm64 ./bls
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: inputs.cross_arm64
-        with:
-          name: release-macos-arm64
-          path: dist/*-macos-arm64.tar.gz
-          if-no-files-found: error
+  intel:
+    needs: [version, linux, apple]
+    if: >-
+      !cancelled() && needs.version.result == 'success' && needs.linux.result == 'success' &&
+      (needs.apple.result == 'success' || inputs.cross_arm64 || inputs.circleci_workflow != '')
+    uses: ./.github/workflows/intel.yml
+    with:
+      version: ${{ needs.version.outputs.number }}
+      apple_direct: ${{ needs.apple.result == 'success' }}
+      circleci_workflow: ${{ inputs.circleci_workflow || '' }}
+      cross_arm64: ${{ inputs.cross_arm64 || false }}
 
   windows:
     needs: [version, linux]
