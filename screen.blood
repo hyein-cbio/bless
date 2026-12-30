@@ -108,7 +108,11 @@ fn browse(mut h: terminal.Host, left: Source, right: Source, move a: Pane, move 
             continue
         }
         if ev is .Mouse { .. } && mouse && !too_small {
-            if mouse_event(mut s, mut a, left.fd, mut b, right.fd, ev, h.now())? { dirty = true }
+            // A batch never advances past the rows indexed by the last paint.
+            let rows = if s.split { std.num.min(a.rows, b.rows) } else { a.rows }
+            let now = h.now()
+            let count = wheel_batch(mut input, pending, ev, rows, now)
+            if mouse_event(mut s, mut a, left.fd, mut b, right.fd, ev, now, count)? { dirty = true }
             continue
         }
         if ev is .Paste { span } {

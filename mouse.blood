@@ -114,7 +114,29 @@ fn click_pane(mut s: Session, mut p: Pane, fd: std.os.Fd, x: u64, y: u64, now: u
     }
 }
 
-fn mouse_event(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: std.os.Fd, ev: terminal.Event, now: u64) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+// Only merge identical wheel events already in the current read. Never wait
+// for another tick or consume a different event, including a key or click.
+fn wheel_batch(mut input: terminal.InputStream, pending: [u8], ev: terminal.Event, rows: u64, now: u64) -> u64 {
+    let .Mouse { kind, .. } = ev else { return 1 }
+    if kind != terminal.MOUSE_SCROLL_UP && kind != terminal.MOUSE_SCROLL_DOWN &&
+       kind != terminal.MOUSE_SCROLL_LEFT && kind != terminal.MOUSE_SCROLL_RIGHT { return 1 }
+    let count: u64 = 1
+    while count < rows && input.cursor.at < pending.len() {
+        let peek = input
+        if terminal.decode(mut peek, pending, now) != ev { break }
+        input = peek
+        count += 1
+    }
+    count
+}
+
+// Without a repaint between j commands, the next offset still belongs to
+// the original viewport. Advance through its known rows, then stop at EOF.
+priv fn wheel_next(mut p: Pane, step: u64) {
+    p.next = if step < p.visible.len() { p.visible[step] } else { p.after }
+}
+
+fn mouse_event(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: std.os.Fd, ev: terminal.Event, now: u64, count: u64) -> bool needs { std.os.Libc } fails { std.os.Errno } {
     let .Mouse { kind, button, col, row, mods, .. } = ev else { return false }
     if s.prompt { return false }
     let x = col.to_u64()
@@ -179,5 +201,12 @@ fn mouse_event(mut s: Session, mut a: Pane, fd: std.os.Fd, mut b: Pane, other: s
     let key: u8 = if across { if backwards { 'h' } else { 'l' } } else if backwards { 'k' } else { 'j' }
     reset_pointer(mut s.pointer)
     s.active_right = right
-    dispatch(mut s, mut a, fd, mut b, other, key)?
+    for i in 0u64..count {
+        if key == 'j' && i > 0 {
+            if !right || s.sync { wheel_next(mut a, i + 1) }
+            if s.split && (right || s.sync) { wheel_next(mut b, i + 1) }
+        }
+        if !dispatch(mut s, mut a, fd, mut b, other, key)? { return false }
+    }
+    true
 }

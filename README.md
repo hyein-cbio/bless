@@ -90,6 +90,8 @@ Use these commands for stdin or an unrecognized extension. `:syntax off` disable
 
 ### Mouse controls (opt-in)
 
+Consecutive identical wheel events already waiting in the input buffer can share a redraw. The pager does not wait for more events or skip scroll steps.
+
 Run `./bls --mouse matrix.tsv` or `./bls --mouse first.vcf.gz second.vcf.gz` in a terminal that forwards SGR mouse events. Mouse reporting is off by default (`--no-mouse`) so the terminal can select and copy text normally. Some terminals allow Shift-drag to select while mouse reporting is on.
 
 | Gesture | Action |

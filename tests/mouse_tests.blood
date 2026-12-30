@@ -9,6 +9,24 @@ test "SGR clicks survive fragmented reads and the next key is independent" {
     assert pager_key(terminal.decode(mut stream, data, 3), false) == 'q'
 }
 
+test "wheel batching stops at the viewport edge, a change of direction or a key" {
+    let stream = terminal.input_stream()
+    let down = "\x1b[<65;4;3M"
+    let up = "\x1b[<64;4;3M"
+    let data = "$down$down$down$up$up$down$down\x1b[<65;4;4Mq"
+    let first = terminal.decode(mut stream, data, 1)
+    assert wheel_batch(mut stream, data, first, 2, 1) == 2
+    let third = terminal.decode(mut stream, data, 1)
+    assert third == first && wheel_batch(mut stream, data, third, 10, 1) == 1
+    let back = terminal.decode(mut stream, data, 1)
+    assert back != first && wheel_batch(mut stream, data, back, 10, 1) == 2
+    let more = terminal.decode(mut stream, data, 1)
+    assert wheel_batch(mut stream, data, more, 10, 1) == 2
+    let last = terminal.decode(mut stream, data, 1)
+    assert wheel_batch(mut stream, data, last, 10, 1) == 1
+    assert pager_key(terminal.decode(mut stream, data, 1), false) == 'q'
+}
+
 test "oversized SGR reports cannot trigger keys" {
     let stream = terminal.input_stream()
     let digits = "9".repeat(1000)

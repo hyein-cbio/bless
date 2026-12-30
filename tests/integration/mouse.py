@@ -46,6 +46,27 @@ def table(path):
             assert b'\x1b[?1003h' not in send.wire and b'\x1b[?1006h' not in send.wire
 
 
+def bursts(left, right):
+    down = mouse(65, 15, 3)
+    up = mouse(64, 15, 3)
+    with viewer('--mouse', left) as send:
+        send(b'', b'id00')
+        send(down * 5, b'\x1b[2;1Hid05', absent=[b'id04'])
+        send(up * 3, b'\x1b[2;1Hid02', absent=[b'id01'])
+        send(down * 6 + b'j', b'\x1b[2;1Hid09', absent=[b'id08'])
+        send(b'G', b'\x1b[2;1Hid24')
+        send(down * 6, b'\x1b[2;1Hid29', absent=[b'id28'])
+        send(up * 3 + down * 2, b'\x1b[2;1Hid28', absent=[b'id27'])
+        send(mouse(65, 15, 1) * 3, b'col 4/')
+    with viewer('--mouse', left, right) as send:
+        send(b'', b'>sync left')
+        frame = send(down * 4, b'\x1b[2;1Hid04', absent=[b'id03'])
+        assert frame.count(b'id04') == 2
+        send(b's', b'>solo left')
+        frame = send(mouse(65, 80, 3) * 3, b'>solo right', b'\x1b[2;62Hid07')
+        assert frame.count(b'id04') == 1
+
+
 def split(left, right):
     with viewer('--mouse', left, right) as send:
         send(b'', b'>sync left')
@@ -69,4 +90,5 @@ if __name__ == '__main__':
                 f'id{i:02}\t한글\ta\tb\tc\td\te\tf\tg\n' for i in range(30)))
         table(files[0])
         split(*files)
+        bursts(*files)
     print('mouse freeze, drag, wheels, record inspection, split panes and opt-out passed')
