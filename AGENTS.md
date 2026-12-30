@@ -8,7 +8,7 @@ Work from the repository root. Run `git status --short` before editing and prese
 
 ## Find the Blood compiler
 
-Use the `blood` executable resolved by the user's current `PATH` for all compiler, test, and guide commands. Do not assume a specific installation directory or package manager. The separate `blood-tools` utilities (such as `bgrep`) do not provide the compiler. This repository has been tested with Blood 0.0.25 on Apple Silicon macOS.
+Use the `blood` executable resolved by the user's current `PATH` for all compiler, test, and guide commands. Do not assume a specific installation directory or package manager. The separate `blood-tools` utilities (such as `bgrep`) do not provide the compiler. This repository has been tested with Blood 0.0.28 on Apple Silicon macOS.
 
 ```sh
 command -v blood
@@ -89,7 +89,7 @@ Use `blood map --sig std` and `blood map --sig terminal` to find APIs. Inspect a
 - Keep each uncompressed release executable strictly below 1 MiB (1,048,576 bytes). The 512 KiB goal is informational. Stop at the first passing size: Linux and both macOS architectures try O3, O3 + full LTO, Os + full LTO, Oz + full LTO; Windows uses O3, Os, Oz via the LLVM bootstrap. Only size failures trigger another attempt. Never drop integrity checks, features or tests to meet the budget. Block publication if no variant fits or the chosen binary fails a smoke test.
 - Review each job summary for attempted flags, binary and archive sizes, dynamic imports and change from the latest published release on the same platform. A missing baseline is not a release failure.
 - If a hosted Apple Silicon runner is unavailable, dispatch `release.yml` with `cross_arm64=true` on `main`. The Intel runner then links an ARM64 candidate. Download all four `release-*` artifacts, verify their contents and run `.github/scripts/package.py`'s `check()` on the extracted ARM64 binary on Apple Silicon. Only after successful validation, an annotated tag may include `Verified-Release: RUN_ID DIGEST`, where DIGEST is the SHA-256 of `SHA256SUMS` in workflow archive order. The tag job promotes only those exact artifacts from a successful manual run at the same commit. Without the trailer, a tag requests full native validation.
-- Blood 0.0.25 is pinned by archive digest. It emits the Intel macOS `fstat$INODE64` symbol without IR edits or mandatory LTO. On compiler updates, test both `blood build --release --target x86_64-apple-macosx15.0 --lto off -o ./bls-intel` and the CI link from unmodified shards. Recheck the Windows IR bootstrap. Verify real file reads, not just `--version`.
+- Blood 0.0.28 is pinned by archive digest. When intentionally upgrading, run `blood pkg update` to align `.Blood` dependency refs and update both compiler archive digests in `.github/scripts/install-blood.sh` together. It emits the Intel macOS `fstat$INODE64` symbol without IR edits or mandatory LTO. On compiler updates, test both `blood build --release --target x86_64-apple-macosx15.0 --lto off -o ./bls-intel` and the CI link from unmodified shards. Recheck the Windows IR bootstrap. Verify real file reads, not just `--version`.
 
 ## Validate changes
 
